@@ -129,6 +129,89 @@ namespace BarrGazetas.RevitMcp
             return loops;
         }
 
+        // A straight-sided loop with its rectangular jogs removed: a run a->b, b->c, c->d where a->b and c->d are equal, opposite and
+        // short (<= depth) and b->c is short (<= width) becomes a->d. Repeats until none is left. Null if the loop has arcs or ends up degenerate.
+        internal static CurveLoop Unjog(CurveLoop loop, double depth, double width, out int count) => Unjog(loop, depth, width, 350 / Mm, out count);
+        internal static CurveLoop Unjog(CurveLoop loop, double depth, double width, double slotWidth, out int count)
+        {
+            count = 0;
+            if (loop.Any(c => !(c is Line))) return null;
+            var p = loop.Select(c => c.GetEndPoint(0)).ToList();
+            // b is "straight through" when it sits within 5 mm of the line a-c and between them: room boundaries carry 1-3 mm kinks
+            // (Mount Row 2F C/3 column face 13664 -> 13665) that an angle test misses, and a kinked side hides the step round a column
+            bool Through(XYZ a, XYZ b, XYZ c)
+            {
+                var ac = c - a; double l = ac.GetLength();
+                if ((b - a).GetLength() < 1e-6 || (c - b).GetLength() < 1e-6) return true;
+                if (l < 1e-6) return false;
+                double t = (b - a).DotProduct(ac) / (l * l);
+                return t > 0 && t < 1 && ac.CrossProduct(b - a).GetLength() / l < 5 / Mm;
+            }
+            bool changed = true;
+            while (changed && p.Count > 4)
+            {
+                changed = false;
+                // first drop points that are straight through (an extra point midway along an edge hid the jog's shape)
+                for (int i = p.Count - 1; i >= 0 && p.Count > 3; i--)
+                {
+                    if (Through(p[(i - 1 + p.Count) % p.Count], p[i], p[(i + 1) % p.Count])) p.RemoveAt(i);
+                }
+                for (int i = 0; i < p.Count && p.Count > 4; i++)
+                {
+                    XYZ a = p[i], b = p[(i + 1) % p.Count], c = p[(i + 2) % p.Count], d = p[(i + 3) % p.Count];
+                    XYZ ab = b - a, bc = c - b, cd = d - c;
+                    double lab = ab.GetLength(), lbc = bc.GetLength(), lcd = cd.GetLength();
+                    if (lab < 1e-6 || lbc < 1e-6 || lcd < 1e-6) continue;
+                    {
+                        // a column in a room corner: a -> b, a short step b -> c, a short step c -> d, then on along d -> e, with a->b and
+                        // c->d the same way and b->c and d->e the same way (a staircase of one step) -> the corner itself, b + cd
+                        XYZ e = p[(i + 4) % p.Count], de = e - d;
+                        if (p.Count > 5 && lbc <= depth && lcd <= depth && de.GetLength() > 1e-6
+                            && ab.Normalize().DotProduct(cd.Normalize()) > 0.99 && bc.Normalize().DotProduct(de.Normalize()) > 0.99
+                            && Math.Abs(ab.Normalize().DotProduct(bc.Normalize())) < 0.02)
+                        {
+                            int jb = (i + 1) % p.Count, jc = (i + 2) % p.Count, jd = (i + 3) % p.Count;
+                            p[jb] = b + cd;
+                            foreach (var k in new[] { jc, jd }.OrderByDescending(k => k)) p.RemoveAt(k);
+                            count++; changed = true; break;
+                        }
+                    }
+                    // a narrow slot round a wall stub poking into the room (Mount Row 5F, ~250 mm wide, up to 2 m deep) goes whatever its depth
+                    // (also when one side of it carries on as the room's edge: then it is a corner step with a deep short side)
+                    bool slot = lbc <= slotWidth && Math.Min(lab, lcd) <= 4000 / Mm;
+                    if (!slot && (Math.Min(lab, lcd) > depth || lbc > width)) continue;
+                    if (ab.Normalize().DotProduct(cd.Normalize()) > -0.99) continue;            // back the other way
+                    if (Math.Abs(ab.Normalize().DotProduct(bc.Normalize())) > 0.02) continue;   // square
+                    int ib = (i + 1) % p.Count, ic = (i + 2) % p.Count;
+                    if (Math.Abs(lab - lcd) <= 25 / Mm)
+                    {
+                        if (lab > depth && !slot) continue;
+                        // a jog (in, across, straight back out): a -> d directly
+                        foreach (var k in new[] { ib, ic }.OrderByDescending(k => k)) p.RemoveAt(k);
+                    }
+                    else if (lab < lcd)
+                    {
+                        // a column on a corner: a short step up, across, then down a longer side -> across at a's line, then down
+                        p[ib] = a + bc; p.RemoveAt(ic > ib ? ic : ic);
+                    }
+                    else
+                    {
+                        // the mirror: a longer side, across, a short step back -> down to d's line, then across
+                        p[ic] = d - bc; p.RemoveAt(ib);
+                    }
+                    count++; changed = true; break;
+                }
+                // drop points that are now straight through
+                for (int i = p.Count - 1; i >= 0 && p.Count > 3; i--)
+                {
+                    if (Through(p[(i - 1 + p.Count) % p.Count], p[i], p[(i + 1) % p.Count])) p.RemoveAt(i);
+                }
+            }
+            if (count == 0 || p.Count < 3) { count = 0; return null; }
+            try { return CurveLoop.Create(Enumerable.Range(0, p.Count).Select(i => (Curve)Line.CreateBound(p[i], p[(i + 1) % p.Count])).ToList()); }
+            catch { count = 0; return null; }
+        }
+
         // Keep the first (outer) loop and every other loop Revit still accepts beside it, trying in a rolled-back sub-transaction.
         [ThreadStatic] private static string _lastLoopError;
         private static List<CurveLoop> AcceptedLoops(Document doc, ElementId typeId, ElementId viewId, List<CurveLoop> loops, out int dropped)
@@ -251,6 +334,9 @@ namespace BarrGazetas.RevitMcp
                     ("line_weight", S("integer", "Projection line weight 1-16 when the style is made (default 5)"), false),
                     ("label", S("string", "Text for each region's Comments, e.g. \"BREEAM Hea 01\""), false),
                     ("min_hole_m2", S("number", "Holes in a room smaller than this (columns, boxings) are not traced (default 1.5; 0 keeps all)"), false),
+                    ("jog_depth_mm", S("number", "Straighten rectangular jogs (in and straight back out) up to this deep... (default 600; 0 keeps them)"), false),
+                    ("jog_width_mm", S("number", "...and this wide, e.g. round columns along a core wall (default 1200)"), false),
+                    ("show_points", S("boolean", "Report each region's outer outline corners in mm, to check its shape (default false)"), false),
                     ("replace", S("boolean", "Delete this view's filled regions whose Comments equal label first (default false)"), false),
                     ("dry_run", S("boolean", "Do it, report, undo (default true)"), false)),
                 Run = (app, a) =>
@@ -273,6 +359,8 @@ namespace BarrGazetas.RevitMcp
                     string label = Args.Str(a, "label");
                     bool replace = Args.Bool(a, "replace") ?? false, transparent = Args.Bool(a, "transparent") ?? true;
                     double minHole = Args.Dbl(a, "min_hole_m2") ?? 1.5;
+                    double jogDepth = (Args.Dbl(a, "jog_depth_mm") ?? 600) / Mm, jogWidth = (Args.Dbl(a, "jog_width_mm") ?? 1200) / Mm;
+                    bool showPoints = Args.Bool(a, "show_points") ?? false;
 
                     // curves must lie in a plane parallel to the view: flatten onto the view's own plane
                     var n = view.ViewDirection; var o = view.Origin;
@@ -334,7 +422,14 @@ namespace BarrGazetas.RevitMcp
                                 if (transparent) try { view.SetElementOverrides(fr.Id, new OverrideGraphicSettings().SetSurfaceTransparency(100)); } catch (Exception ex) { notesOut.Add($"transparency override: {ex.Message}"); }
                                 doc.Regenerate();
                                 if (fr.get_Parameter(BuiltInParameter.HOST_AREA_COMPUTED)?.AsDouble() is double ft2 && ft2 > 0) areaM2 = ft2 * 0.09290304; // the region's own area (after any offset)
-                                made.Add(new JsonObject { ["id"] = fr.Id.Value, ["what"] = what, ["loops"] = loops.Count, ["area_m2"] = Math.Round(areaM2, 2) });
+                                var row = new JsonObject { ["id"] = fr.Id.Value, ["what"] = what, ["loops"] = loops.Count, ["area_m2"] = Math.Round(areaM2, 2) };
+                                if (showPoints)
+                                {
+                                    var pa = new JsonArray();
+                                    foreach (var c in loops[0]) { var q = c.GetEndPoint(0); pa.Add(new JsonArray(Math.Round(q.X * Mm), Math.Round(q.Y * Mm))); }
+                                    row["outer_points_mm"] = pa;
+                                }
+                                made.Add(row);
                             }
 
                             var opts = new SpatialElementBoundaryOptions { SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish };
@@ -354,6 +449,14 @@ namespace BarrGazetas.RevitMcp
                                         int before = ord.Count;
                                         loops = new List<CurveLoop> { ord[0] }.Concat(ord.Skip(1).Where(l => Math.Abs(LoopArea(l)) * 0.09290304 >= minHole)).ToList();
                                         if (loops.Count < before) notesOut.Add($"{what}: {before - loops.Count} small hole(s) < {minHole} m² (columns) not traced.");
+                                    }
+                                    // jogs round columns and boxings along a wall (in and back out, shallow and narrow) are straightened: the dashed
+                                    // line should run along the core face, not step round every column (Mount Row 2F grid C)
+                                    if (jogDepth > 0)
+                                    {
+                                        int straightened = 0;
+                                        loops = loops.Select(l => { var s = Unjog(l, jogDepth, jogWidth, out int n); straightened += n; return s ?? l; }).ToList();
+                                        if (straightened > 0) notesOut.Add($"{what}: {straightened} jog(s) round columns straightened.");
                                     }
                                     if (Math.Abs(offset) > 1e-9)
                                     {

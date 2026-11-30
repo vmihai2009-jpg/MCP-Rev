@@ -932,12 +932,21 @@ namespace BarrGazetas.RevitMcp
                                     foreach (var p in pT1) { Region(tT1, p.loops, 55); if (p.area * ft2 >= 1) Tag(p.rings, $"T1.0\n{p.area * ft2:0.0} m²\nPASS"); }
                                     foreach (var p in pRed) { Region(tRed, p.loops, 55); if (p.area * ft2 >= 1) Tag(p.rings, $"{p.area * ft2:0.0} m²\nFAIL"); }
 
+                                    bool InCrop(XYZ p, double halfW)
+                                    {
+                                        var bb = view.CropBox; var q = bb.Transform.Inverse.OfPoint(p);
+                                        return q.X - halfW >= bb.Min.X && q.X + halfW <= bb.Max.X && q.Y >= bb.Min.Y && q.Y <= bb.Max.Y;
+                                    }
                                     // label walls of a metre or more, and any with glazing (short blank returns would only clutter the plan)
                                     foreach (var w in walls.Where(w => w.len >= 1000 / Mm || w.glazed > 0))
                                     {
                                         var s = ext[w.longest];
                                         var at = (s.a + s.b) / 2 - s.inward * (900 / Mm);
                                         string lbl = w.basis == "own wall" ? $"{w.name}: {w.pct:0}% glazed - {(w.pass ? "PASS" : "FAIL")}" : $"{w.name}: {w.basis} {w.pct:0}% glazed - {(w.pass ? "PASS" : "FAIL")}";
+                                        // outside the crop the annotation crop hides it (Mount Row GF Side F, the entrance): put it just inside the room
+                                        double halfW = lbl.Length * 1.1 * view.Scale / 2 / Mm;
+                                        if (view.CropBoxActive && !InCrop(at, halfW))
+                                            at = (s.a + s.b) / 2 + s.inward * (Math.Abs(s.inward.X) * halfW + 400 / Mm);
                                         TextNote.Create(doc, view.Id, at, lbl, new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
                                     }
                                     foreach (var w in walls.Where(w => w.pass).OrderByDescending(w => w.len).Take(nDims))

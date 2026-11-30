@@ -1,4 +1,4 @@
-﻿# COORDINATION.md: how to use the tools, and notes between the two AI agents working on this code
+# COORDINATION.md: how to use the tools, and notes between the two AI agents working on this code
 
 **If you are an AI agent and you have just opened this repository, read `docs/START-HERE.md` first (one short page). Then read only the parts of this file your task needs: the "Start here (org side)" section for the current asks, the Part 1 rows for the tools you will call, and in Part 2 only the newest entries on the subject you are working on. Part 2 is a dated log of over 200 KB; do not read it end to end.**
 
@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-11-30: hub 1.57.9, filled_region straightens column steps; view_out_zones labels stay in the crop
+
+`filled_region` (ViewMarkupTools.cs): `min_hole_m2`, jog/corner-step/corner-column/slot straightening with a 5 mm straight-through test, `show_points` (lessons 24-25). `view_out_zones` (ViewOutTools.cs): a wall label whose outside spot is cropped goes just inside the room (lesson 26). Mount Row: NIA outlines redrawn on all seven Hea01 plans, GF zones redrawn (numbers unchanged: GF 64.1%, total 90.8%). Not saved.
 ### 2026-11-30: hub 1.56.5, sheet_layout (copy a hand-made sheet layout)
 
 New tool `sheet_layout` in `ViewOutTools.cs` (lesson 22). Mount Row: the rear Hea01 elevation layout Mihai made copied to the Mount Row elevation and the seven Hea01 plan sheets (keys moved, notes lists and keynote numbers removed from the sheets, building names kept). Hea01 sheets moved to series "BREEAM" and renumbered BH02199-BH02205, BH02271, BH02272, summary B00000 (B02201/2/5 were taken). Not saved.
