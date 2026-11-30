@@ -635,6 +635,7 @@ namespace BarrGazetas.RevitMcp
                     ("depth_table", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } }, ["description"] = "Room depth check: [[max depth m, minimum glazing %], ...] (default BS 8206-2 Table 1: [[8,20],[11,25],[14,30],[999,35]])" }, false),
                     ("search_mm", S("number", "How far outside the room line glazing is looked for (default 1200)"), false),
                     ("side_tolerance_mm", S("number", "Segments facing the same way within this distance of one line are one side, one 'surrounding wall' (default 1000)"), false),
+                    ("facades", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "object" }, ["description"] = "Facade glazing measured on elevations (facade_glazing): [{ elevation_view_id, name, pct?, pct_by_level? {level name: %}, setback_mm? }]; sides facing it and short returns within its depth take that %" }, false),
                     ("draw", S("boolean", "Draw zones, grey areas, tags, labels and dimensions (default true)"), false),
                     ("grey_others", S("boolean", "Grey the other rooms on the level (default true)"), false),
                     ("dimensions", S("integer", "7 m dimensions per floor (default 2)"), false),
@@ -650,6 +651,7 @@ namespace BarrGazetas.RevitMcp
                     double H = (Args.Dbl(a, "clear_height_mm") ?? 2525) / Mm, minPct = Args.Dbl(a, "min_glazing_pct") ?? 20, D = (Args.Dbl(a, "zone_depth_mm") ?? 7000) / Mm, search = (Args.Dbl(a, "search_mm") ?? 1200) / Mm;
                     int nDims = Args.Int(a, "dimensions", 2);
                     double sideTol = (Args.Dbl(a, "side_tolerance_mm") ?? 1000) / Mm;
+                    var facadeArgs = (a?["facades"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
                     double textMm = Args.Dbl(a, "text_size_mm") ?? 2.5;
                     var table = (a?["depth_table"] as JsonArray)?.OfType<JsonArray>().Select(r => (depth: (double)r[0], pct: (double)r[1])).OrderBy(r => r.depth).ToList();
                     if (table == null || table.Count == 0) table = new List<(double, double)> { (8, 20), (11, 25), (14, 30), (999, 35) };
@@ -792,6 +794,9 @@ namespace BarrGazetas.RevitMcp
                                             zmin = Math.Min(zmin, p.Z - zf); zmax = Math.Max(zmax, p.Z - zf);
                                         }
                                         if (omax < -300 / Mm || omin > reach) continue;
+                                        // a window seen edge-on from this wall (narrower along it than it is deep) sits in another wall: the
+                                        // window of Mount Row 2F side F gave its return, side D, a false 16%
+                                        if (umax - umin < omax - omin) continue;
                                         double u0 = Math.Max(0, umin), u1 = Math.Min(len, umax), z0 = Math.Max(0, zmin), z1 = Math.Min(H, zmax);
                                         if (u1 - u0 < 25 / Mm || z1 - z0 < 25 / Mm) continue;
                                         head = Math.Max(head, zmax);
@@ -841,8 +846,38 @@ namespace BarrGazetas.RevitMcp
                                     double pct = len * H > 0 ? 100 * glazed / (len * H) : 0;
                                     double depth = outlinePts.Max(p => (p - w.a).DotProduct(w.inward));
                                     string name = k < 26 ? ((char)('A' + k)).ToString() : $"S{k + 1}";
-                                    return new { name = "Side " + name, id = w.el.Value, idx, len, glazed, head, pct, pass = pct >= minPct, longest, depth, req = Required(depth * Mm / 1000), su0 };
+                                    return new { name = "Side " + name, id = w.el.Value, idx, len, glazed, head, pct, pass = pct >= minPct, longest, depth, req = Required(depth * Mm / 1000), su0, basis = "own wall" };
                                 }).ToList();
+
+                                // facades measured on the elevations (facade_glazing: the whole face per floor, level to level) override the
+                                // per-side %: a side facing that elevation takes the facade's figure for this floor, and so does a short return
+                                // set back within the facade's depth (Mount Row 2F side D, the brick return in the recess beside the rear
+                                // terrace, 0% on its own but part of the rear facade at 35%). Party walls run the full depth and keep their own.
+                                if (facadeArgs.Count > 0)
+                                    walls = walls.Select(w =>
+                                    {
+                                        var s = ext[w.longest]; var outward = -s.inward;
+                                        var pts = w.idx.SelectMany(i => new[] { ext[i].a, ext[i].b }).ToList();
+                                        foreach (var fa in facadeArgs)
+                                        {
+                                            var fev = doc.GetElement(new ElementId(Args.Long(fa, "elevation_view_id") ?? -1)) as View; if (fev == null) continue;
+                                            var fvd = fev.ViewDirection;
+                                            double? fp = (fa["pct_by_level"] as JsonObject)?[room.Level?.Name ?? ""] is JsonValue jv ? (double)jv : Args.Dbl(fa, "pct");
+                                            if (fp == null) continue;
+                                            string fname = Args.Str(fa, "name") ?? fev.Name;
+                                            // this floor's front line on that facade: the outermost side facing it
+                                            var facing = walls.Where(x => (-ext[x.longest].inward).DotProduct(fvd) > 0.7).ToList();
+                                            if (facing.Count == 0) continue;
+                                            double front = facing.Max(x => x.idx.SelectMany(i => new[] { ext[i].a, ext[i].b }).Max(p => p.DotProduct(fvd)));
+                                            double setbackF = (Args.Dbl(fa, "setback_mm") ?? 5000) / Mm;
+                                            bool faces = outward.DotProduct(fvd) > 0.7;
+                                            bool isReturn = Math.Abs(outward.DotProduct(fvd)) < 0.3 && pts.Min(p => p.DotProduct(fvd)) >= front - setbackF && pts.Max(p => p.DotProduct(fvd)) <= front + 100 / Mm;
+                                            if (!faces && !isReturn) continue;
+                                            double pct2 = fp.Value;
+                                            return new { w.name, w.id, w.idx, w.len, w.glazed, w.head, pct = pct2, pass = pct2 >= minPct, w.longest, w.depth, w.req, w.su0, basis = $"{fname}{(isReturn ? " (return)" : "")}" };
+                                        }
+                                        return w;
+                                    }).ToList();
 
                                 // 3-4. zones = everything within the distance of a passing wall (a 7 m offset of the wall line, round at its ends),
                                 // not a strip square to the wall: square strips left corners next to a glazed facade red or "T1.0" where the
@@ -902,7 +937,8 @@ namespace BarrGazetas.RevitMcp
                                     {
                                         var s = ext[w.longest];
                                         var at = (s.a + s.b) / 2 - s.inward * (900 / Mm);
-                                        TextNote.Create(doc, view.Id, at, $"{w.name}: {w.pct:0}% glazed - {(w.pass ? "PASS" : "FAIL")}", new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
+                                        string lbl = w.basis == "own wall" ? $"{w.name}: {w.pct:0}% glazed - {(w.pass ? "PASS" : "FAIL")}" : $"{w.name}: {w.basis} {w.pct:0}% glazed - {(w.pass ? "PASS" : "FAIL")}";
+                                        TextNote.Create(doc, view.Id, at, lbl, new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
                                     }
                                     foreach (var w in walls.Where(w => w.pass).OrderByDescending(w => w.len).Take(nDims))
                                     {
@@ -969,7 +1005,7 @@ namespace BarrGazetas.RevitMcp
                                     {
                                         ["wall"] = w.name, ["element_id"] = w.id, ["length_m"] = Math.Round(w.len * Mm / 1000, 2), ["glazed_m2"] = Math.Round(w.glazed * ft2, 2),
                                         ["glazing_pct"] = Math.Round(w.pct, 1), ["head_m"] = Math.Round(w.head * Mm / 1000, 2), ["pass"] = w.pass,
-                                        ["room_depth_m"] = Math.Round(w.depth * Mm / 1000, 2), ["table_required_pct"] = w.req, ["table_pass"] = w.pass && w.pct >= w.req,
+                                        ["room_depth_m"] = Math.Round(w.depth * Mm / 1000, 2), ["table_required_pct"] = w.req, ["table_pass"] = w.pass && w.pct >= w.req, ["basis"] = w.basis,
                                         ["glass_from"] = new JsonArray(w.idx.SelectMany(i => segSources[i]).Distinct().Take(8).Select(x => (JsonNode)x).ToArray()),
                                     });
                                     wallCsv.AppendLine($"{floor},{w.name},{w.id},{w.len * Mm / 1000:0.00},{w.len * H * ft2:0.00},{w.glazed * ft2:0.00},{w.pct:0.0},{w.head * Mm / 1000:0.00},{(w.pass ? "Passes (>=20%)" : "Fails")}");
