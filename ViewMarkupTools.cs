@@ -250,6 +250,7 @@ namespace BarrGazetas.RevitMcp
                     ("line_pattern", S("string", "Line pattern name when the style is made (default \"Dash\")"), false),
                     ("line_weight", S("integer", "Projection line weight 1-16 when the style is made (default 5)"), false),
                     ("label", S("string", "Text for each region's Comments, e.g. \"BREEAM Hea 01\""), false),
+                    ("min_hole_m2", S("number", "Holes in a room smaller than this (columns, boxings) are not traced (default 1.5; 0 keeps all)"), false),
                     ("replace", S("boolean", "Delete this view's filled regions whose Comments equal label first (default false)"), false),
                     ("dry_run", S("boolean", "Do it, report, undo (default true)"), false)),
                 Run = (app, a) =>
@@ -271,6 +272,7 @@ namespace BarrGazetas.RevitMcp
                     int weight = Math.Max(1, Math.Min(16, Args.Int(a, "line_weight", 5)));
                     string label = Args.Str(a, "label");
                     bool replace = Args.Bool(a, "replace") ?? false, transparent = Args.Bool(a, "transparent") ?? true;
+                    double minHole = Args.Dbl(a, "min_hole_m2") ?? 1.5;
 
                     // curves must lie in a plane parallel to the view: flatten onto the view's own plane
                     var n = view.ViewDirection; var o = view.Origin;
@@ -344,6 +346,15 @@ namespace BarrGazetas.RevitMcp
                                 {
                                     var loops = RoomOutline(doc, room, frt.Id, view, Flat, notesOut, what);
                                     if (loops == null) { skipped.Add($"{what}: not placed or not enclosed"); continue; }
+                                    // small holes (columns and their boxings) are not traced: a heavy dashed line round a 0.4 m2 L-shaped column
+                                    // hole breaks into stubs (Mount Row 2F). The outline is a drawing aid; areas come from the room itself.
+                                    if (minHole > 0 && loops.Count > 1)
+                                    {
+                                        var ord = loops.OrderByDescending(l => Math.Abs(LoopArea(l))).ToList();
+                                        int before = ord.Count;
+                                        loops = new List<CurveLoop> { ord[0] }.Concat(ord.Skip(1).Where(l => Math.Abs(LoopArea(l)) * 0.09290304 >= minHole)).ToList();
+                                        if (loops.Count < before) notesOut.Add($"{what}: {before - loops.Count} small hole(s) < {minHole} m² (columns) not traced.");
+                                    }
                                     if (Math.Abs(offset) > 1e-9)
                                     {
                                         // outer ring inward, holes outward. CreateViaOffset fails on rings with short jogs (Revit: "internal error"),
