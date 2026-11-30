@@ -698,6 +698,12 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-11-30: hub 1.49.7, sheet_duplicate and a sturdier filled_region (plan mark-up, not survey)
+
+`ViewMarkupTools.cs`: new tool `sheet_duplicate` (sheets with views and detailing, views always independent, renamed, sheet parameters set) and `filled_region` fallbacks for rooms whose boundary Revit refuses (polygon cleaning, mid-height cut of the room volume, touching holes dropped and reported). 1.49.1-1.49.6 were intermediate stagings while finding the cause; use 1.49.7. Lessons 14-15 in `docs/SHEET-LESSONS.md`.
+
+Run on Mount Row (local copy of the live central, not saved, not synced): 02199, 02200, 02201, 02203, 02204, 02205 duplicated as "<number> (1)", named "Hea01 – <Floor>" (sheet and view), View Type "xx Sketch", 0 dependent views. 02202 (1) and its view renamed "Hea01 – Second Floor". BREEAM Hea 01 relevant area outlined (red dashed, no fill) on all seven: LG 99.01, GF 273.07 (one touching column hole left in, room 273.02), 1F 237.18, 2F 219.39, 3F 219.14, 4F 210.92, 5F 117.70 m² = 1,376.4 m², matching the Stage 3 NIA of 1,376 m².
+
 ### 2026-11-30: hub 1.48.2, new tool filled_region (plan mark-up, not survey)
 
 New file `ViewMarkupTools.cs` (registered in `Hub.cs` as `SurveyTools.ViewMarkup()`). `filled_region` draws filled regions in one view: one per room (`room_ids`, finish boundary, holes kept) and/or one per loop of points (`loops`, model mm). Boundary line style and an outline-only region type are made if missing (defaults "BG Red Dashed", "BG Outline Only"); each region gets a 100% transparency override so room colour fills show through; `label` goes in Comments and `replace: true` redraws. Dry run by default; does not save. 1.48.0/1.48.1 were intermediate stagings (no fallback for `offset_mm`, region hid the colour fill); use 1.48.2.

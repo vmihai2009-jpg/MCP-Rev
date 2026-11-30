@@ -12,8 +12,175 @@ namespace BarrGazetas.RevitMcp
 {
     internal static partial class SurveyTools
     {
+        // A room ring as one closed loop on the view plane. Room boundaries carry segments shorter than Revit's short-curve tolerance;
+        // dropping them leaves gaps, so each kept curve starts where the last one ended (lines rebuilt, arcs bridged), and the loop is closed on its first point.
+        private static CurveLoop RingLoop(List<Curve> ring, Func<XYZ, XYZ> flat, double tol)
+        {
+            var outCurves = new List<Curve>();
+            XYZ first = null, last = null;
+            foreach (var c in ring)
+            {
+                XYZ a = flat(c.GetEndPoint(0)), b = flat(c.GetEndPoint(1));
+                if (first == null) first = a;
+                var from = last ?? a;
+                if (c is Line)
+                {
+                    if (from.DistanceTo(b) <= tol) continue;
+                    outCurves.Add(Line.CreateBound(from, b)); last = b;
+                }
+                else
+                {
+                    var arc = c.CreateTransformed(Transform.CreateTranslation(a - c.GetEndPoint(0)));
+                    if (arc.Length <= tol) continue;
+                    if (from.DistanceTo(a) > tol) outCurves.Add(Line.CreateBound(from, a));
+                    else if (from.DistanceTo(a) > 1e-9 && outCurves.Count > 0 && outCurves[outCurves.Count - 1] is Line pl)
+                        outCurves[outCurves.Count - 1] = Line.CreateBound(pl.GetEndPoint(0), a);
+                    outCurves.Add(arc); last = arc.GetEndPoint(1);
+                }
+            }
+            if (outCurves.Count < 2 || first == null) return null;
+            // close: the last curve must end on the first curve's start
+            var start = outCurves[0].GetEndPoint(0);
+            var end = outCurves[outCurves.Count - 1].GetEndPoint(1);
+            if (end.DistanceTo(start) > 1e-9)
+            {
+                if (end.DistanceTo(start) > tol) outCurves.Add(Line.CreateBound(end, start));
+                else if (outCurves[outCurves.Count - 1] is Line ll) outCurves[outCurves.Count - 1] = Line.CreateBound(ll.GetEndPoint(0), start);
+                else if (outCurves[0] is Line fl) outCurves[0] = Line.CreateBound(end, fl.GetEndPoint(1));
+            }
+            try { return CurveLoop.Create(outCurves); } catch { return null; }
+        }
+
+        // Last resort for a ring Revit refuses (tiny or doubled-back pieces): a clean polygon. Curves tessellated, points within
+        // merge_ft of the last kept one dropped, spikes (a point where the outline turns straight back) and straight-through points removed.
+        private static CurveLoop PolyLoop(IEnumerable<Curve> ring, Func<XYZ, XYZ> flat, double mergeFt)
+        {
+            var pts = new List<XYZ>();
+            foreach (var c in ring)
+                foreach (var p in c.Tessellate())
+                {
+                    var q = flat(p);
+                    if (pts.Count == 0 || pts[pts.Count - 1].DistanceTo(q) > mergeFt) pts.Add(q);
+                }
+            if (pts.Count > 1 && pts[0].DistanceTo(pts[pts.Count - 1]) <= mergeFt) pts.RemoveAt(pts.Count - 1);
+            bool changed = true;
+            while (changed && pts.Count > 3)
+            {
+                changed = false;
+                for (int i = 0; i < pts.Count && pts.Count > 3; i++)
+                {
+                    XYZ a = pts[(i - 1 + pts.Count) % pts.Count], b = pts[i], c = pts[(i + 1) % pts.Count];
+                    var u = b - a; var v = c - b;
+                    if (u.GetLength() <= mergeFt || v.GetLength() <= mergeFt) { pts.RemoveAt(i); changed = true; break; }
+                    double cross = u.Normalize().CrossProduct(v.Normalize()).GetLength();
+                    if (cross < 1e-4) { pts.RemoveAt(i); changed = true; break; } // straight on, or straight back (a spike)
+                }
+            }
+            if (pts.Count < 3) return null;
+            try { return CurveLoop.Create(Enumerable.Range(0, pts.Count).Select(i => (Curve)Line.CreateBound(pts[i], pts[(i + 1) % pts.Count])).ToList()); }
+            catch { return null; }
+        }
+
+        // Keep the first (outer) loop and every other loop Revit still accepts beside it, trying in a rolled-back sub-transaction.
+        [ThreadStatic] private static string _lastLoopError;
+        private static List<CurveLoop> AcceptedLoops(Document doc, ElementId typeId, ElementId viewId, List<CurveLoop> loops, out int dropped)
+        {
+            dropped = 0;
+            bool Ok(List<CurveLoop> set)
+            {
+                using (var st = new SubTransaction(doc))
+                {
+                    st.Start();
+                    try { FilledRegion.Create(doc, typeId, viewId, set); return true; }
+                    catch (Exception ex) { _lastLoopError = ex.GetType().Name + ": " + ex.Message; return false; }
+                    finally { st.RollBack(); }
+                }
+            }
+            if (loops.Count == 0 || Ok(loops)) return loops;
+            // the outer ring is the longest
+            var ordered = loops.OrderByDescending(l => l.GetExactLength()).ToList();
+            var keep = new List<CurveLoop> { ordered[0] };
+            if (!Ok(keep)) { dropped = loops.Count; return new List<CurveLoop>(); }
+            foreach (var l in ordered.Skip(1))
+            {
+                var trial = keep.Concat(new[] { l }).ToList();
+                if (Ok(trial)) keep = trial; else dropped++;
+            }
+            return keep;
+        }
+
         public static IEnumerable<RevitTool> ViewMarkup()
         {
+            // 1.49.0: sheet_duplicate. A working set of sheets from an issued series (e.g. the proposed GAs into a sketch series for an
+            // assessor's mark-up): each sheet duplicated with its views AND detailing, the views always independent (never dependent),
+            // then renamed and given the sketch series' parameters, so the issued series is never touched.
+            yield return new RevitTool
+            {
+                Name = "sheet_duplicate",
+                Write = true,
+                Description = "Duplicate sheets with their views and detailing (views are always independent copies, never dependent; legends and schedules are placed again, not copied), then rename each: " +
+                              "sheets = [{ from: \"02199\", number?: \"...\", name?: \"...\", view_name?: \"...\" }] (view_name names the duplicated view, \" (2)\"... for further views on the sheet). sheet_parameters are set on every new sheet (e.g. {\"View Type\": \"xx Sketch\"}). " +
+                              "dry_run (default true) does it, reports, undoes. One undo step. Does not save.",
+                InputSchema = Schema(
+                    ("sheets", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "object" }, ["description"] = "[{ from: sheet number, number?, name?, view_name? }]" }, true),
+                    ("sheet_parameters", Obj("Parameters to set on every new sheet, name: value"), false),
+                    ("dry_run", S("boolean", "Do it, report, undo (default true)"), false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    var cmp = StringComparison.OrdinalIgnoreCase;
+                    bool dry = Args.Bool(a, "dry_run") ?? true;
+                    var asks = (a?["sheets"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
+                    if (asks.Count == 0) throw new ArgumentException("Give sheets: [{ from: \"<sheet number>\", ... }].");
+                    var sets = (a?["sheet_parameters"] as JsonObject)?.Select(kv => (name: kv.Key, value: kv.Value?.ToString() ?? "")).ToList() ?? new List<(string, string)>();
+                    var all = new FilteredElementCollector(doc).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().Where(s => !s.IsPlaceholder).ToList();
+                    var rows = new JsonArray(); var fails = new List<string>();
+                    List<string> revit = null;
+                    try
+                    {
+                        revit = BuildTools.Tx.Run(doc, "MCP: duplicate sheets", () =>
+                        {
+                            foreach (var ask in asks)
+                            {
+                                string from = Args.Str(ask, "from");
+                                var src = all.FirstOrDefault(s => s.SheetNumber.Equals(from ?? "", cmp));
+                                if (src == null) { fails.Add($"{from}: no such sheet"); continue; }
+                                if (!src.CanBeDuplicated(SheetDuplicateOption.DuplicateSheetWithViewsAndDetailing)) { fails.Add($"{from}: Revit cannot duplicate it with views and detailing"); continue; }
+                                var srcViews = new HashSet<ElementId>(src.GetAllPlacedViews());
+                                var sheet = (ViewSheet)doc.GetElement(src.Duplicate(SheetDuplicateOption.DuplicateSheetWithViewsAndDetailing));
+                                if (Args.Str(ask, "number") is string num) sheet.SheetNumber = num;
+                                if (Args.Str(ask, "name") is string nm) sheet.Name = nm;
+                                foreach (var (name, value) in sets)
+                                {
+                                    var p = sheet.LookupParameter(name);
+                                    if (p == null || p.IsReadOnly) { fails.Add($"{sheet.SheetNumber}: parameter \"{name}\" missing or read-only"); continue; }
+                                    if (!(p.StorageType == StorageType.String ? p.Set(value) : p.SetValueString(value))) fails.Add($"{sheet.SheetNumber}: \"{name}\" refused \"{value}\"");
+                                }
+                                var views = new JsonArray(); int k = 0;
+                                string vname = Args.Str(ask, "view_name");
+                                foreach (var vid in sheet.GetAllPlacedViews().OrderBy(i => i.Value))
+                                {
+                                    var v = (View)doc.GetElement(vid);
+                                    bool copied = !srcViews.Contains(vid);
+                                    bool dependent = v.GetPrimaryViewId() != ElementId.InvalidElementId;
+                                    if (dependent) fails.Add($"{sheet.SheetNumber}: view \"{v.Name}\" is dependent");
+                                    if (copied && vname != null && v.ViewType != ViewType.Legend && v.ViewType != ViewType.Schedule)
+                                    {
+                                        string want = k++ == 0 ? vname : $"{vname} ({k})";
+                                        try { v.Name = want; } catch (Exception ex) { fails.Add($"{sheet.SheetNumber}: view name \"{want}\": {ex.Message}"); }
+                                    }
+                                    views.Add(new JsonObject { ["id"] = vid.Value, ["name"] = v.Name, ["type"] = v.ViewType.ToString(), ["copied"] = copied, ["dependent"] = dependent });
+                                }
+                                rows.Add(new JsonObject { ["from"] = src.SheetNumber, ["sheet_id"] = sheet.Id.Value, ["number"] = sheet.SheetNumber, ["name"] = sheet.Name, ["views"] = views });
+                            }
+                            if (dry) throw new DryRunDone();
+                        });
+                    }
+                    catch (DryRunDone) { }
+                    return new { dry_run = dry, sheets = rows, count = rows.Count, failed = fails.Take(30).ToList(), revit, undo = dry ? "Nothing changed (dry run)." : "One undo step in Revit. Not saved." };
+                }
+            };
+
             yield return new RevitTool
             {
                 Name = "filled_region",
@@ -130,16 +297,42 @@ namespace BarrGazetas.RevitMcp
                                     var loops = new List<CurveLoop>();
                                     foreach (var ring in segs)
                                     {
-                                        var cl = new CurveLoop();
-                                        foreach (var s in ring)
-                                        {
-                                            var c = s.GetCurve();
-                                            var c2 = c is Line ? (Curve)Line.CreateBound(Flat(c.GetEndPoint(0)), Flat(c.GetEndPoint(1)))
-                                                : c.CreateTransformed(Transform.CreateTranslation(Flat(c.GetEndPoint(0)) - c.GetEndPoint(0)));
-                                            if (c2.Length > doc.Application.ShortCurveTolerance) cl.Append(c2);
-                                        }
-                                        loops.Add(cl);
+                                        // straight-sided rings go through the polygon cleaner: room separation lines leave zero-width spikes that draw as stray dashes
+                                        var curves = ring.Select(s => s.GetCurve()).ToList();
+                                        var cl = curves.All(c => c is Line) ? PolyLoop(curves, Flat, 5 / Mm) : RingLoop(curves, Flat, doc.Application.ShortCurveTolerance);
+                                        if (cl != null) loops.Add(cl);
                                     }
+                                    // a hole touching the outer ring (or another hole) makes Revit refuse the whole set: keep the outer ring and only the holes it accepts
+                                    loops = AcceptedLoops(doc, frt.Id, view.Id, loops, out int dropped);
+                                    if (loops.Count == 0)
+                                    {
+                                        // tiny or doubled-back segments: the same rings as clean polygons (points within 5 mm merged, spikes removed)
+                                        var polys = segs.Select(r => PolyLoop(r.Select(s => s.GetCurve()), Flat, 5 / Mm)).Where(l => l != null).ToList();
+                                        loops = AcceptedLoops(doc, frt.Id, view.Id, polys, out dropped);
+                                        if (loops.Count > 0) notesOut.Add($"{what}: outline cleaned to a polygon (its boundary has tiny or doubled-back segments).");
+                                    }
+                                    if (loops.Count == 0)
+                                    {
+                                        // boundary segments that double back on themselves (separation lines, zero-width spikes) never make a valid loop:
+                                        // take the outline from the room's own solid instead, its bottom face, which Revit has already cleaned
+                                        // (its bottom face can be stepped): cut the volume at mid-height and take the cut face, as element_geometry does
+                                        var fromSolid = new List<CurveLoop>();
+                                        foreach (var sol in (room.get_Geometry(new Options()) ?? Enumerable.Empty<GeometryObject>()).OfType<Solid>().Where(s => s.Volume > 1e-6))
+                                        {
+                                            var bb = sol.GetBoundingBox();
+                                            var mid = bb.Transform.OfPoint((bb.Min + bb.Max) / 2);
+                                            Solid part;
+                                            try { part = BooleanOperationsUtils.CutWithHalfSpace(sol, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, mid)); } catch { continue; }
+                                            if (part == null) continue;
+                                            foreach (var pf in part.Faces.OfType<PlanarFace>().Where(f => f.FaceNormal.DotProduct(XYZ.BasisZ) < -0.999 && Math.Abs(f.Origin.Z - mid.Z) < 1e-4))
+                                                foreach (var l in pf.GetEdgesAsCurveLoops())
+                                                    if (PolyLoop(l, Flat, 5 / Mm) is CurveLoop pl) fromSolid.Add(pl);
+                                        }
+                                        loops = AcceptedLoops(doc, frt.Id, view.Id, fromSolid, out dropped);
+                                        if (loops.Count > 0) notesOut.Add($"{what}: outline taken from a cut through the room's volume (its boundary segments double back).");
+                                    }
+                                    if (loops.Count == 0) throw new InvalidOperationException("its boundary does not form a closed loop Revit accepts (" + _lastLoopError + ")");
+                                    if (dropped > 0) notesOut.Add($"{what}: {dropped} inner loop(s) (columns, shafts) touched the outline and were left out.");
                                     if (Math.Abs(offset) > 1e-9)
                                     {
                                         // outer ring inward, holes outward. CreateViaOffset fails on rings with short jogs (Revit: "internal error"),
