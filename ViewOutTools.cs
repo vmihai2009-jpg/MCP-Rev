@@ -251,6 +251,7 @@ namespace BarrGazetas.RevitMcp
                     ("zone_depth_mm", S("number", "Zone depth from a passing wall (default 7000)"), false),
                     ("depth_table", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } }, ["description"] = "Room depth check: [[max depth m, minimum glazing %], ...] (default BS 8206-2 Table 1: [[8,20],[11,25],[14,30],[999,35]])" }, false),
                     ("search_mm", S("number", "How far outside the room line glazing is looked for (default 1200)"), false),
+                    ("side_tolerance_mm", S("number", "Segments facing the same way within this distance of one line are one side, one 'surrounding wall' (default 1000)"), false),
                     ("draw", S("boolean", "Draw zones, grey areas, tags, labels and dimensions (default true)"), false),
                     ("grey_others", S("boolean", "Grey the other rooms on the level (default true)"), false),
                     ("dimensions", S("integer", "7 m dimensions per floor (default 2)"), false),
@@ -265,6 +266,7 @@ namespace BarrGazetas.RevitMcp
                     bool dry = Args.Bool(a, "dry_run") ?? true, draw = Args.Bool(a, "draw") ?? true, grey = Args.Bool(a, "grey_others") ?? true, replace = Args.Bool(a, "replace") ?? true;
                     double H = (Args.Dbl(a, "clear_height_mm") ?? 2525) / Mm, minPct = Args.Dbl(a, "min_glazing_pct") ?? 20, D = (Args.Dbl(a, "zone_depth_mm") ?? 7000) / Mm, search = (Args.Dbl(a, "search_mm") ?? 1200) / Mm;
                     int nDims = Args.Int(a, "dimensions", 2);
+                    double sideTol = (Args.Dbl(a, "side_tolerance_mm") ?? 1000) / Mm;
                     double textMm = Args.Dbl(a, "text_size_mm") ?? 2.5;
                     var table = (a?["depth_table"] as JsonArray)?.OfType<JsonArray>().Select(r => (depth: (double)r[0], pct: (double)r[1])).OrderBy(r => r.depth).ToList();
                     if (table == null || table.Count == 0) table = new List<(double, double)> { (8, 20), (11, 25), (14, 30), (999, 35) };
@@ -273,6 +275,8 @@ namespace BarrGazetas.RevitMcp
                     if (asks.Count == 0) throw new ArgumentException("Give rooms: [{ room_id, view_id }].");
 
                     var floors = new JsonArray(); var notes = new List<string>();
+                    var facade = new Dictionary<long, (double wall, double win, XYZ top)>();
+                    var facadeJson = new JsonArray();
                     var wallCsv = new StringBuilder("floor,wall,element_id,length_m,wall_area_m2,glazed_m2,glazing_pct,head_height_m,result\n");
                     var zoneCsv = new StringBuilder("floor,nia_m2,within_7m_m2,table_1_m2,fail_m2,compliant_m2,compliant_pct\n");
                     var depthCsv = new StringBuilder("floor,wall,room_depth_m,head_height_m,glazing_pct,required_pct,result\n");
@@ -414,16 +418,47 @@ namespace BarrGazetas.RevitMcp
                                     segInfo.Add((i, Math.Min(UnionArea(rects), len * H), head));
                                 }
 
-                                // per wall (segments of one element together)
-                                var walls = ext.Select((e, i) => (e, i)).GroupBy(x => x.e.el.Value).Select((g, k) =>
+                                // per SIDE, not per Revit wall: the "surrounding wall" is the room's whole wall on that side (BG Bonhill Street: "Side A =
+                                // facade length x H", windows summed; assessor on The Pinnacle: the % "for that room, based on the internal elevation,
+                                // floor to ceiling"). Segments facing the same way on (nearly) the same line - a facade broken by piers, a brick end bay,
+                                // a small jog - are one side. Wall area = the side's full length (end to end) x clear height; window area = the union of
+                                // all its openings in the side's own coordinates. Per-element walls scored the window bays high and the brick bay 0%.
+                                var sideOf = new int[ext.Count]; var sides = new List<List<int>>();
+                                foreach (var i in Enumerable.Range(0, ext.Count).OrderByDescending(i => ext[i].len))
                                 {
-                                    var idx = g.Select(x => x.i).ToList();
-                                    double len = idx.Sum(i => ext[i].len), glazed = idx.Sum(i => segInfo[i].glazed), head = idx.Max(i => segInfo[i].head);
+                                    var g = ext[i]; var mid = (g.a + g.b) / 2; int found = -1;
+                                    for (int k = 0; k < sides.Count && found < 0; k++)
+                                    {
+                                        var m = ext[sides[k][0]];
+                                        if (m.inward.DotProduct(g.inward) > 0.996 && Math.Abs((mid - m.a).DotProduct(m.inward)) < sideTol) found = k;
+                                    }
+                                    if (found < 0) { sides.Add(new List<int>()); found = sides.Count - 1; }
+                                    sides[found].Add(i); sideOf[i] = found;
+                                }
+                                var sideRects = new List<List<(double u0, double u1, double z0, double z1)>>();
+                                var walls = sides.Select((idx, k) =>
+                                {
+                                    var longest = idx[0]; var w = ext[longest];
+                                    var pts = idx.SelectMany(i => new[] { ext[i].a, ext[i].b }).ToList();
+                                    double su0 = pts.Min(p => (p - w.a).DotProduct(w.dir)), su1 = pts.Max(p => (p - w.a).DotProduct(w.dir));
+                                    double len = su1 - su0;
+                                    // openings in side coordinates (u from the side's start)
+                                    var rects = new List<(double u0, double u1, double z0, double z1)>();
+                                    foreach (var i in idx)
+                                    {
+                                        double shift = (ext[i].a - w.a).DotProduct(w.dir) - su0; double sgn = ext[i].dir.DotProduct(w.dir) >= 0 ? 1 : -1;
+                                        foreach (var r in segRects[i])
+                                        {
+                                            double a1 = shift + sgn * r.u0, a2 = shift + sgn * r.u1;
+                                            rects.Add((Math.Min(a1, a2), Math.Max(a1, a2), r.z0, r.z1));
+                                        }
+                                    }
+                                    sideRects.Add(rects);
+                                    double glazed = Math.Min(UnionArea(rects), len * H), head = idx.Max(i => segInfo[i].head);
                                     double pct = len * H > 0 ? 100 * glazed / (len * H) : 0;
-                                    var longest = idx.OrderByDescending(i => ext[i].len).First();
-                                    var w = ext[longest];
                                     double depth = outlinePts.Max(p => (p - w.a).DotProduct(w.inward));
-                                    return new { name = $"W{k + 1}", id = g.Key, idx, len, glazed, head, pct, pass = pct >= minPct, longest, depth, req = Required(depth * Mm / 1000) };
+                                    string name = k < 26 ? ((char)('A' + k)).ToString() : $"S{k + 1}";
+                                    return new { name = "Side " + name, id = w.el.Value, idx, len, glazed, head, pct, pass = pct >= minPct, longest, depth, req = Required(depth * Mm / 1000), su0 };
                                 }).ToList();
 
                                 // 3-4. zones = everything within the distance of a passing wall (a 7 m offset of the wall line, round at its ends),
@@ -515,29 +550,27 @@ namespace BarrGazetas.RevitMcp
                                         if (Math.Abs(s.dir.DotProduct(en)) > 0.15 || (-s.inward).DotProduct(en) < 0.5) continue;
                                         try
                                         {
-                                            // per segment: the wall area (dashed band, floor to clear height) and its openings (blue); the label gives
-                                            // wall m2, window m2 and the %, the same numbers the plan zones use
-                                            foreach (var i in w.idx)
+                                            // per side: the whole wall area (dashed band, full length, floor to clear height) and its openings (blue);
+                                            // the label gives wall m2, window m2 and the %, the same numbers the plan zones use
+                                            XYZ Q(double u, double z) { var q = s.a + s.dir * (w.su0 + u); return EF(new XYZ(q.X, q.Y, zf + z)); }
+                                            CurveLoop Box(double u0, double u1, double z0, double z1)
                                             {
-                                                var g = ext[i];
-                                                XYZ Q(double u, double z) { var q = g.a + g.dir * u; return EF(new XYZ(q.X, q.Y, zf + z)); }
-                                                CurveLoop Box(double u0, double u1, double z0, double z1)
-                                                {
-                                                    var c4 = new[] { Q(u0, z0), Q(u1, z0), Q(u1, z1), Q(u0, z1) };
-                                                    return CurveLoop.Create(Enumerable.Range(0, 4).Select(k => (Curve)Line.CreateBound(c4[k], c4[(k + 1) % 4])).ToList());
-                                                }
-                                                var band = FilledRegion.Create(doc, tBand.Id, ev.Id, new List<CurveLoop> { Box(0, g.len, 0, H) });
-                                                if (FilledRegion.IsValidLineStyleIdForFilledRegion(doc, bandLine.Id)) band.SetLineStyleId(bandLine.Id);
-                                                ev.SetElementOverrides(band.Id, new OverrideGraphicSettings().SetSurfaceTransparency(100));
-                                                foreach (var r in segRects[i])
-                                                {
-                                                    var blue = FilledRegion.Create(doc, tGlaze.Id, ev.Id, new List<CurveLoop> { Box(r.u0, r.u1, r.z0, r.z1) });
-                                                    ev.SetElementOverrides(blue.Id, new OverrideGraphicSettings().SetSurfaceTransparency(50));
-                                                }
+                                                var c4 = new[] { Q(u0, z0), Q(u1, z0), Q(u1, z1), Q(u0, z1) };
+                                                return CurveLoop.Create(Enumerable.Range(0, 4).Select(k => (Curve)Line.CreateBound(c4[k], c4[(k + 1) % 4])).ToList());
                                             }
-                                            var pts = w.idx.SelectMany(i => new[] { ext[i].a, ext[i].b }).ToList();
-                                            double u0w = pts.Min(p => (p - s.a).DotProduct(s.dir)), u1w = pts.Max(p => (p - s.a).DotProduct(s.dir));
-                                            var mid = s.a + s.dir * ((u0w + u1w) / 2);
+                                            var band = FilledRegion.Create(doc, tBand.Id, ev.Id, new List<CurveLoop> { Box(0, w.len, 0, H) });
+                                            if (FilledRegion.IsValidLineStyleIdForFilledRegion(doc, bandLine.Id)) band.SetLineStyleId(bandLine.Id);
+                                            ev.SetElementOverrides(band.Id, new OverrideGraphicSettings().SetSurfaceTransparency(100));
+                                            foreach (var r in sideRects[walls.IndexOf(w)])
+                                            {
+                                                var blue = FilledRegion.Create(doc, tGlaze.Id, ev.Id, new List<CurveLoop> { Box(r.u0, r.u1, r.z0, r.z1) });
+                                                ev.SetElementOverrides(blue.Id, new OverrideGraphicSettings().SetSurfaceTransparency(50));
+                                            }
+                                            var mid = s.a + s.dir * (w.su0 + w.len / 2);
+                                            // whole facade: every side on this elevation, all floors, added up (window area against the entire facade)
+                                            var tot = facade.TryGetValue(ev.Id.Value, out var f0) ? f0 : (wall: 0.0, win: 0.0, top: (XYZ)null);
+                                            var topPt = EF(new XYZ(mid.X, mid.Y, zf + H));
+                                            facade[ev.Id.Value] = (tot.wall + w.len * H * ft2, tot.win + w.glazed * ft2, tot.top == null || topPt.Z > tot.top.Z ? topPt : tot.top);
                                             TextNote.Create(doc, ev.Id, EF(new XYZ(mid.X, mid.Y, zf + H * 0.55)),
                                                 $"{floor} {w.name}\nwall {w.len * H * ft2:0.0} m² / window {w.glazed * ft2:0.0} m²\n= {w.pct:0}% - {(w.pass ? "PASS" : "FAIL")}",
                                                 new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
@@ -568,6 +601,20 @@ namespace BarrGazetas.RevitMcp
                                     ["regions_drawn"] = drawn, ["rooms_greyed"] = greyed,
                                 });
                             }
+                            // whole-facade totals, written above each elevation's highest band
+                            foreach (var kv in facade)
+                            {
+                                var ev = (View)doc.GetElement(new ElementId(kv.Key));
+                                double fp = kv.Value.wall > 0 ? 100 * kv.Value.win / kv.Value.wall : 0;
+                                facadeJson.Add(new JsonObject { ["elevation"] = ev.Name, ["wall_m2"] = Math.Round(kv.Value.wall, 2), ["window_m2"] = Math.Round(kv.Value.win, 2), ["pct"] = Math.Round(fp, 1), ["pass"] = fp >= minPct });
+                                try
+                                {
+                                    TextNote.Create(doc, ev.Id, kv.Value.top + XYZ.BasisZ * (1500 / Mm),
+                                        $"WHOLE FACADE (office walls, all floors): wall {kv.Value.wall:0.0} m² / window {kv.Value.win:0.0} m² = {fp:0}% - {(fp >= minPct ? "PASS" : "FAIL")} (≥{minPct:0}%)",
+                                        new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
+                                }
+                                catch (Exception ex) { notes.Add($"facade total on {ev.Name}: {ex.Message}"); }
+                            }
                             if (dry) throw new DryRunDone();
                         });
                     }
@@ -584,7 +631,7 @@ namespace BarrGazetas.RevitMcp
                     }
                     return new
                     {
-                        dry_run = dry, floors, total_nia_m2 = Math.Round(totNia, 2), total_compliant_m2 = Math.Round(totOk, 2), overall_pct = Math.Round(overall, 1),
+                        dry_run = dry, facades = facadeJson, floors, total_nia_m2 = Math.Round(totNia, 2), total_compliant_m2 = Math.Round(totOk, 2), overall_pct = Math.Round(overall, 1),
                         depth_table = table.Select(t => $"<= {t.depth} m: {t.pct}%").ToList(), csv = written, notes = notes.Take(40).ToList(), revit,
                         undo = dry ? "Nothing changed (dry run)." : "One undo step in Revit. Not saved.",
                     };
