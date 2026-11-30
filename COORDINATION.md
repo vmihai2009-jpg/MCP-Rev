@@ -698,6 +698,10 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-11-30: hub 1.56.5, sheet_layout (copy a hand-made sheet layout)
+
+New tool `sheet_layout` in `ViewOutTools.cs` (lesson 22). Mount Row: the rear Hea01 elevation layout Mihai made copied to the Mount Row elevation and the seven Hea01 plan sheets (keys moved, notes lists and keynote numbers removed from the sheets, building names kept). Hea01 sheets moved to series "BREEAM" and renumbered BH02199-BH02205, BH02271, BH02272, summary B00000 (B02201/2/5 were taken). Not saved.
+
 ### 2026-11-30: hub 1.55.2, facade_glazing (whole facade, floor to floor) and office-style legends
 
 New tool `facade_glazing` in `ViewOutTools.cs` (see lesson 21); `text_table` gains swatch kinds, headings, boxed notes, no-title viewports and move-on-replace. Mount Row: Mount Row front recounted from Mihai's corrected regions 128.5 / 340.5 m2 = 37.7% (GF 29, 1F 34, 2F 33, 3F 33, 4F 38, 5F 61%); rear 116.3 / 335.8 m2 = 34.6% (GF 26, 1F 42, 2F 35, 3F 35, 4F 33, 5F 37%). Legends "Hea01 – Key" (plans), "Hea01 – Facade Key Mount Row/Rear" (elevations). Not saved.

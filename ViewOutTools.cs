@@ -237,6 +237,148 @@ namespace BarrGazetas.RevitMcp
 
         public static IEnumerable<RevitTool> ViewOut()
         {
+            // 1.56.0: sheet_layout. Read a sheet a person has laid out (where each viewport sits, its type, which annotation the main
+            // view still carries) and copy that layout to other sheets: same box positions for the same (or mapped) views, the
+            // source's viewport types, viewports the source does not have removed (their views are kept), and annotation the person
+            // deleted from the source's main view (by category + family) deleted from the targets' main views too.
+            yield return new RevitTool
+            {
+                Name = "sheet_layout",
+                Write = true,
+                Description = "Read or copy a sheet layout. Without targets: lists the sheet's viewports (view, view type, viewport type, box in sheet mm) and the main view's annotation by category/family. " +
+                              "With target_sheets: each target viewport whose view has the same name as a source viewport (or is mapped in view_map {source view name: target view name}) gets the source's box position (top-left corner) and viewport type; " +
+                              "the main views (largest viewport) are matched too; remove_unmatched removes target viewports of legends/schedules the source does not have (views kept); place_missing puts mapped legends that the target lacks; " +
+                              "strip_annotation [{category, family?}] deletes those annotation elements from the targets' main views (e.g. the keynote tags the person removed from the source). dry_run (default true). One undo step. Does not save.",
+                InputSchema = Schema(
+                    ("source_sheet", S("string", "Sheet number laid out by a person"), true),
+                    ("target_sheets", Arr("string", "Sheet numbers to make like it"), false),
+                    ("view_map", Obj("{ source view name: target view name } for views that differ by name (e.g. one facade key per facade)"), false),
+                    ("remove_unmatched", S("boolean", "Remove target legend/schedule viewports the source has no match for (default false)"), false),
+                    ("place_missing", S("boolean", "Place mapped views the target lacks (default true)"), false),
+                    ("strip_annotation", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "object" }, ["description"] = "[{ category, family? (family or type name), text? (regex on a text note's text) }] annotation to delete from the targets' main views and sheets" }, false),
+                    ("dry_run", S("boolean", "Do it, report, undo (default true)"), false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    var cmp = StringComparison.OrdinalIgnoreCase;
+                    bool dry = Args.Bool(a, "dry_run") ?? true;
+                    var sheets = new FilteredElementCollector(doc).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().ToList();
+                    ViewSheet Sheet(string n) => sheets.FirstOrDefault(s => s.SheetNumber.Equals(n ?? "", cmp)) ?? throw new ArgumentException($"No sheet \"{n}\".");
+                    var src = Sheet(Args.Str(a, "source_sheet"));
+                    List<Viewport> Vps(ViewSheet s) => s.GetAllViewports().Select(i => doc.GetElement(i) as Viewport).Where(v => v != null).ToList();
+                    Viewport Main(ViewSheet s) => Vps(s).Where(v => { var t = (doc.GetElement(v.ViewId) as View)?.ViewType; return t != ViewType.Legend && t != ViewType.Schedule; })
+                        .OrderByDescending(v => { var o = v.GetBoxOutline(); return (o.MaximumPoint.X - o.MinimumPoint.X) * (o.MaximumPoint.Y - o.MinimumPoint.Y); }).FirstOrDefault();
+                    object Describe(ViewSheet s)
+                    {
+                        var main = Main(s);
+                        var vps = Vps(s).Select(v =>
+                        {
+                            var o = v.GetBoxOutline(); var vw = doc.GetElement(v.ViewId) as View;
+                            return new { view = vw?.Name, view_type = vw?.ViewType.ToString(), viewport_type = doc.GetElement(v.GetTypeId())?.Name, main = main != null && v.Id == main.Id,
+                                         min_mm = new[] { Math.Round(o.MinimumPoint.X * Mm, 1), Math.Round(o.MinimumPoint.Y * Mm, 1) }, max_mm = new[] { Math.Round(o.MaximumPoint.X * Mm, 1), Math.Round(o.MaximumPoint.Y * Mm, 1) } };
+                        }).ToList();
+                        var ann = main == null ? null : new FilteredElementCollector(doc, main.ViewId).WhereElementIsNotElementType().ToElements()
+                            .Where(e => e.Category != null && e.Category.CategoryType == CategoryType.Annotation && e.OwnerViewId == main.ViewId)
+                            .GroupBy(e => $"{e.Category.Name} | {(e as FamilyInstance)?.Symbol?.FamilyName ?? (doc.GetElement(e.GetTypeId()) as ElementType)?.FamilyName}")
+                            .Select(g => $"{g.Key}: {g.Count()}").OrderBy(x => x).ToList();
+                        var onSheet = new FilteredElementCollector(doc, s.Id).WhereElementIsNotElementType().ToElements()
+                            .Where(e => e.Category != null && e.OwnerViewId == s.Id && !(e is Viewport) && e.Category.Id.Value != (long)BuiltInCategory.OST_TitleBlocks)
+                            .GroupBy(e => $"{e.Category.Name} | {(e as FamilyInstance)?.Symbol?.FamilyName ?? (doc.GetElement(e.GetTypeId()) as ElementType)?.FamilyName} | {doc.GetElement(e.GetTypeId())?.Name}")
+                            .Select(g => $"{g.Key}: {g.Count()}").OrderBy(x => x).ToList();
+                        return new { sheet = s.SheetNumber, name = s.Name, viewports = vps, main_view_annotation = ann, sheet_annotation = onSheet };
+                    }
+                    var targets = Args.Strings(a, "target_sheets").Select(Sheet).ToList();
+                    if (targets.Count == 0) return Describe(src);
+
+                    var map = (a?["view_map"] as JsonObject)?.ToDictionary(kv => kv.Key, kv => kv.Value?.ToString() ?? "", StringComparer.OrdinalIgnoreCase) ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    bool removeUnmatched = Args.Bool(a, "remove_unmatched") ?? false, placeMissing = Args.Bool(a, "place_missing") ?? true;
+                    var strip = (a?["strip_annotation"] as JsonArray)?.OfType<JsonObject>().Select(o => (cat: Args.Str(o, "category"), fam: Args.Str(o, "family"), txt: Args.Str(o, "text"), where: Args.Str(o, "where") ?? "both")).ToList() ?? new List<(string, string, string, string)>();
+                    var report = new JsonArray();
+                    List<string> revit = null;
+                    try
+                    {
+                        revit = BuildTools.Tx.Run(doc, "MCP: copy sheet layout", () =>
+                        {
+                            var srcVps = Vps(src); var srcMain = Main(src);
+                            var allViews = new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>().Where(v => !v.IsTemplate).ToList();
+                            foreach (var t in targets)
+                            {
+                                var row = new JsonObject { ["sheet"] = t.SheetNumber }; var done = new JsonArray();
+                                var tMain = Main(t);
+                                // positions are taken relative to each sheet's title block (top-right corner): the plan and elevation sheets
+                                // of one project can have their title blocks at different sheet coordinates
+                                // and the sheets' title blocks can differ in height: anchor a viewport in the top half to the top-right corner,
+                                // one in the bottom half to the bottom-right corner
+                                BoundingBoxXYZ Tb(ViewSheet s) => new FilteredElementCollector(doc, s.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().FirstOrDefault()?.get_BoundingBox(s);
+                                var sTb = Tb(src); var tTb = Tb(t);
+                                XYZ ShiftFor(Viewport from)
+                                {
+                                    if (sTb == null || tTb == null) return XYZ.Zero;
+                                    bool top = from.GetBoxCenter().Y > (sTb.Min.Y + sTb.Max.Y) / 2;
+                                    return top ? new XYZ(tTb.Max.X - sTb.Max.X, tTb.Max.Y - sTb.Max.Y, 0) : new XYZ(tTb.Max.X - sTb.Max.X, tTb.Min.Y - sTb.Min.Y, 0);
+                                }
+                                var matched = new HashSet<ElementId>();
+                                void Put(Viewport from, Viewport to)
+                                {
+                                    if (to.GetTypeId() != from.GetTypeId()) try { to.ChangeTypeId(from.GetTypeId()); } catch { }
+                                    doc.Regenerate();
+                                    // same top-left corner as on the source
+                                    var fo = from.GetBoxOutline(); var too = to.GetBoxOutline();
+                                    to.SetBoxCenter(to.GetBoxCenter() + new XYZ(fo.MinimumPoint.X - too.MinimumPoint.X, fo.MaximumPoint.Y - too.MaximumPoint.Y, 0) + ShiftFor(from));
+                                    matched.Add(to.Id);
+                                    done.Add($"{(doc.GetElement(to.ViewId) as View)?.Name}: moved/typed like {(doc.GetElement(from.ViewId) as View)?.Name}");
+                                }
+                                if (srcMain != null && tMain != null) { matched.Add(tMain.Id); if (tMain.GetTypeId() != srcMain.GetTypeId()) try { tMain.ChangeTypeId(srcMain.GetTypeId()); } catch { } }
+                                foreach (var sv in srcVps.Where(v => srcMain == null || v.Id != srcMain.Id))
+                                {
+                                    string sName = (doc.GetElement(sv.ViewId) as View)?.Name ?? "";
+                                    string want = map.TryGetValue(sName, out var mapped) ? mapped : sName;
+                                    var tv = Vps(t).FirstOrDefault(v => (doc.GetElement(v.ViewId) as View)?.Name.Equals(want, cmp) == true);
+                                    if (tv == null && placeMissing)
+                                    {
+                                        var view = allViews.FirstOrDefault(v => v.Name.Equals(want, cmp));
+                                        if (view != null && Viewport.CanAddViewToSheet(doc, t.Id, view.Id)) { tv = Viewport.Create(doc, t.Id, view.Id, sv.GetBoxCenter() + ShiftFor(sv)); doc.Regenerate(); }
+                                        else { done.Add($"{want}: not on the sheet and cannot be placed"); continue; }
+                                    }
+                                    if (tv != null) Put(sv, tv);
+                                }
+                                if (removeUnmatched)
+                                    foreach (var v in Vps(t).Where(v => !matched.Contains(v.Id)).ToList())
+                                    {
+                                        var vt = (doc.GetElement(v.ViewId) as View)?.ViewType;
+                                        if (vt != ViewType.Legend && vt != ViewType.Schedule) continue;
+                                        done.Add($"{(doc.GetElement(v.ViewId) as View)?.Name}: removed from the sheet (view kept)");
+                                        doc.Delete(v.Id);
+                                    }
+                                if (strip.Count > 0)
+                                    // in the main view and on the sheet itself (notes lists and keynote leaders are often drawn on the sheet)
+                                    foreach (var owner in new[] { tMain?.ViewId, t.Id }.Where(i => i != null))
+                                    {
+                                        var del = new FilteredElementCollector(doc, owner).WhereElementIsNotElementType().ToElements()
+                                            .Where(e => e.Category != null && e.OwnerViewId == owner && !(e is Viewport) && strip.Any(s => e.Category.Name.Equals(s.cat ?? "", cmp)
+                                                && (s.where.Equals("both", cmp) || (s.where.Equals("sheet", cmp) == (owner == t.Id)))
+                                                && (s.fam == null || ((e as FamilyInstance)?.Symbol?.FamilyName ?? (doc.GetElement(e.GetTypeId()) as ElementType)?.FamilyName ?? "").Equals(s.fam, cmp)
+                                                    || (doc.GetElement(e.GetTypeId())?.Name ?? "").Equals(s.fam, cmp))
+                                                // text: only notes whose text matches (e.g. "^\d+$" = the numbered keynotes, not the building names)
+                                                && (s.txt == null || (e is TextNote tn && Regex.IsMatch(tn.Text.Trim(), s.txt)))))
+                                            .Select(e => e.Id).ToList();
+                                        if (del.Count > 0)
+                                        {
+                                            var what = del.Select(i => doc.GetElement(i)).Select(e => e is TextNote tn ? $"\"{tn.Text.Trim()}\"" : e.Category.Name).GroupBy(x => x).Select(g => g.Count() > 1 ? $"{g.Key} x{g.Count()}" : g.Key);
+                                            done.Add($"{del.Count} removed from the {(owner == t.Id ? "sheet" : "view")}: {string.Join(", ", what.Take(25))}");
+                                            doc.Delete(del);
+                                        }
+                                    }
+                                row["done"] = done; report.Add(row);
+                            }
+                            if (dry) throw new DryRunDone();
+                        });
+                    }
+                    catch (DryRunDone) { }
+                    return new { dry_run = dry, source = src.SheetNumber, targets = report, revit, undo = dry ? "Nothing changed (dry run)." : "One undo step in Revit. Not saved." };
+                }
+            };
+
             // 1.54.0: facade_glazing. The BREEAM view-out glazing % the way Mihai draws it: the facade is the building's whole face on an
             // elevation (party wall to party wall), cut into one band per floor from that level to the next; the glass is EVERY glazed
             // opening on that face in the band (shopfronts of other rooms, set-back curtain walls), whatever room is behind it.
