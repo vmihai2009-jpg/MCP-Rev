@@ -698,6 +698,10 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-11-30: hub 1.52.1, view_out_zones measures window/opening area the BREEAM way and draws it on elevations
+
+Rule checked (BREEAM RFO 2014 Hea 01 crit. 5, KBCN1506, BG Bonhill Street precedent): % = window/opening area / surrounding wall area (internal wall length x floor-to-ceiling, incl. the window). `view_out_zones`: openings = whole windows, glazed doors, glazed curtain panels (outline from solid vertices, clipped to the band), exact union area; elevation views get a red dashed wall band and blue opening regions per segment with "wall m2 / window m2 = %"; external test out to 12 m (stair voids no longer read as facades); "Glass...Solid" doors kept. Lesson 19. Mount Row: Mount Row front 1F-3F 83-85%, 4F 67%, 5F 84%; rear 63-65%, 5F 76%, GF 38-50%; totals unchanged 98.0% (LG 71.5%). Not saved.
+
 ### 2026-11-30: hub 1.51.1, view_out_zones measures glass, distance zones, elevation bands
 
 `ViewOutTools.cs`: glazing from glass-material solids only (frames, spandrels, solid/clad panels, rooflights excluded; `glass_from` per wall), zones as a distance offset of each passing wall (round ends) instead of square strips, `elevation_views` draws each wall's band and % on elevations, tag text opaque. Lesson 18. Mount Row rerun (02271 (1) and 02272 (1) elevation sketches added): Mount Row front 68-71% (was 95%), terrace sides 48-55%, 5F curtain wall 78-89%; floors 1F-5F 100%, GF 100%, LG 71.5%; total 1,348.2 / 1,376.4 m2 = 98.0%. Not saved.
