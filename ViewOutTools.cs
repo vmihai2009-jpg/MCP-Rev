@@ -220,6 +220,9 @@ namespace BarrGazetas.RevitMcp
             return list;
         }
 
+        // each arc-keeping zone loop's polygon twin, for when Revit refuses the arcs
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CurveLoop, CurveLoop> _polyOf = new System.Runtime.CompilerServices.ConditionalWeakTable<CurveLoop, CurveLoop>();
+
         // bottom faces of a zone solid as (loops, area ft2)
         private static List<(List<CurveLoop> loops, double area, List<List<XYZ>> rings)> Pieces(Solid s, Func<XYZ, XYZ> flat)
         {
@@ -227,9 +230,21 @@ namespace BarrGazetas.RevitMcp
             if (s == null || s.Volume < 1e-6) return list;
             foreach (var f in s.Faces.OfType<PlanarFace>().Where(f => f.FaceNormal.DotProduct(XYZ.BasisZ) < -0.999))
             {
-                var loops = f.GetEdgesAsCurveLoops().Select(l => PolyLoop(l, flat, 5 / Mm)).Where(l => l != null).ToList();
+                // keep the arcs (7 m radii) as arcs: a region of 330 mm chords is a pain to edit by hand (Mihai). Polygon only as a fallback.
+                var edges = f.GetEdgesAsCurveLoops().ToList();
+                var loops = edges.Select(l =>
+                {
+                    var poly = PolyLoop(l, flat, 5 / Mm);
+                    var arc = RingLoop(l.ToList(), flat, 2 / Mm);
+                    if (arc == null) return poly;
+                    if (poly != null) _polyOf.AddOrUpdate(arc, poly);
+                    return arc;
+                }).Where(l => l != null).ToList();
                 if (loops.Count == 0) continue;
-                var rings = loops.OrderByDescending(l => Math.Abs(LoopArea(l))).Select(l => l.Select(c => c.GetEndPoint(0)).ToList()).ToList();
+                // rings (for placing tags) from the polygon version, so they follow the arcs
+                var rings = edges.Select(l => PolyLoop(l, flat, 5 / Mm)).Where(l => l != null)
+                                 .OrderByDescending(l => Math.Abs(LoopArea(l))).Select(l => l.Select(c => c.GetEndPoint(0)).ToList()).ToList();
+                if (rings.Count == 0) continue;
                 list.Add((loops, f.Area, rings));
             }
             return list;
@@ -639,6 +654,7 @@ namespace BarrGazetas.RevitMcp
                     ("draw", S("boolean", "Draw zones, grey areas, tags, labels and dimensions (default true)"), false),
                     ("grey_others", S("boolean", "Grey the other rooms on the level (default true)"), false),
                     ("dimensions", S("integer", "7 m dimensions per floor (default 2)"), false),
+                    ("zones_from_glazed_only", S("boolean", "Only walls with glass of their own throw a 7 m / Table 1 zone; blank returns keep their facade % on the label only (default true, as BG precedents)"), false),
                     ("text_size_mm", S("number", "Tag text size on paper (default 2.5)"), false),
                     ("csv_folder", S("string", "Write walls.csv, zones.csv and depth-check.csv here"), false),
                     ("elevation_views", Arr("integer", "Elevation views to mark: each external wall facing the view gets a dashed band floor to clear height, labelled floor, wall, glazing %"), false),
@@ -653,6 +669,7 @@ namespace BarrGazetas.RevitMcp
                     double sideTol = (Args.Dbl(a, "side_tolerance_mm") ?? 1000) / Mm;
                     var facadeArgs = (a?["facades"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
                     double textMm = Args.Dbl(a, "text_size_mm") ?? 2.5;
+                    bool glassOnly = Args.Bool(a, "zones_from_glazed_only") ?? true;
                     var table = (a?["depth_table"] as JsonArray)?.OfType<JsonArray>().Select(r => (depth: (double)r[0], pct: (double)r[1])).OrderBy(r => r.depth).ToList();
                     if (table == null || table.Count == 0) table = new List<(double, double)> { (8, 20), (11, 25), (14, 30), (999, 35) };
                     double Required(double depthM) => table.FirstOrDefault(r => depthM <= r.depth + 1e-9).pct is double p && p > 0 ? p : table.Last().pct;
@@ -870,7 +887,9 @@ namespace BarrGazetas.RevitMcp
                                             if (facing.Count == 0) continue;
                                             double front = facing.Max(x => x.idx.SelectMany(i => new[] { ext[i].a, ext[i].b }).Max(p => p.DotProduct(fvd)));
                                             double setbackF = (Args.Dbl(fa, "setback_mm") ?? 5000) / Mm;
-                                            bool faces = outward.DotProduct(fvd) > 0.7;
+                                            // facing it is not enough: a 0.46 m nib in the GF party wall 17 m behind the rear facade faced the same
+                                            // way, took the rear's 26% and drew a 7 m zone from a blank wall. On the face (within setback) or own glass.
+                                            bool faces = outward.DotProduct(fvd) > 0.7 && (w.glazed > 0 || pts.Max(p => p.DotProduct(fvd)) >= front - setbackF);
                                             bool isReturn = Math.Abs(outward.DotProduct(fvd)) < 0.3 && pts.Min(p => p.DotProduct(fvd)) >= front - setbackF && pts.Max(p => p.DotProduct(fvd)) <= front + 100 / Mm;
                                             if (!faces && !isReturn) continue;
                                             double pct2 = fp.Value;
@@ -892,12 +911,16 @@ namespace BarrGazetas.RevitMcp
                                     var A = s.a + s.dir * u0 + s.inward * o0; var B = s.a + s.dir * u1 + s.inward * o0;
                                     return Stadium(A, B, s.dir, s.inward, depth);
                                 }
+                                // only walls with glass of their own throw a zone (BG precedents Whittington House / Project Newton draw the 7 m
+                                // from the glazed facade line only): a blank return or party-wall nib may carry its facade's % on its label but
+                                // gives no view out (Mount Row GF, "there's no window on the party wall")
+                                bool Gen(dynamic w) => w.pass && (!glassOnly || w.glazed > 0);
                                 Solid near = null;
-                                foreach (var w in walls.Where(w => w.pass)) near = Bool(near, Strip(w, D), BooleanOperationsType.Union);
+                                foreach (var w in walls.Where(w => Gen(w))) near = Bool(near, Strip(w, D), BooleanOperationsType.Union);
                                 var green = Bool(roomSolid, near, BooleanOperationsType.Intersect);
                                 var rest = near == null ? roomSolid : Bool(roomSolid, near, BooleanOperationsType.Difference);
                                 Solid deep = null;
-                                foreach (var w in walls.Where(w => w.pass && w.pct >= w.req)) deep = Bool(deep, Strip(w, w.depth + 200 / Mm), BooleanOperationsType.Union);
+                                foreach (var w in walls.Where(w => Gen(w) && w.pct >= w.req)) deep = Bool(deep, Strip(w, w.depth + 200 / Mm), BooleanOperationsType.Union);
                                 var t1 = deep == null ? null : Bool(rest, deep, BooleanOperationsType.Intersect);
                                 var red = deep == null ? rest : Bool(rest, deep, BooleanOperationsType.Difference);
                                 var pGreen = Pieces(green, Flat); var pT1 = Pieces(t1, Flat); var pRed = Pieces(red, Flat);
@@ -912,6 +935,9 @@ namespace BarrGazetas.RevitMcp
                                     void Region(FilledRegionType t, List<CurveLoop> loops, int transparency)
                                     {
                                         var acc = AcceptedLoops(doc, t.Id, view.Id, loops, out _);
+                                        // arcs kept from the boolean can meet at a sliver Revit refuses (GF T1.0, 1.57.11): fall back to the polygon
+                                        if (acc.Count == 0)
+                                            acc = AcceptedLoops(doc, t.Id, view.Id, loops.Select(l => _polyOf.TryGetValue(l, out var pl) ? pl : l).ToList(), out _);
                                         if (acc.Count == 0) { notes.Add($"{floor}: a {t.Name} piece could not be drawn ({_lastLoopError})"); return; }
                                         var fr = FilledRegion.Create(doc, t.Id, view.Id, acc);
                                         view.SetElementOverrides(fr.Id, new OverrideGraphicSettings().SetSurfaceTransparency(transparency));
@@ -949,7 +975,7 @@ namespace BarrGazetas.RevitMcp
                                             at = (s.a + s.b) / 2 + s.inward * (Math.Abs(s.inward.X) * halfW + 400 / Mm);
                                         TextNote.Create(doc, view.Id, at, lbl, new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
                                     }
-                                    foreach (var w in walls.Where(w => w.pass).OrderByDescending(w => w.len).Take(nDims))
+                                    foreach (var w in walls.Where(w => w.pass && (!glassOnly || w.glazed > 0)).OrderByDescending(w => w.len).Take(nDims))
                                     {
                                         var s = ext[w.longest];
                                         var p0 = (s.a + s.b) / 2; var p1 = p0 + s.inward * D;

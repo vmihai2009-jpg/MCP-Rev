@@ -119,7 +119,7 @@ namespace BarrGazetas.RevitMcp
                     if (part == null) continue;
                     foreach (var pf in part.Faces.OfType<PlanarFace>().Where(f => f.FaceNormal.DotProduct(XYZ.BasisZ) < -0.999 && Math.Abs(f.Origin.Z - mid.Z) < 1e-4))
                         foreach (var l in pf.GetEdgesAsCurveLoops())
-                            if (PolyLoop(l, Flat, 5 / Mm) is CurveLoop pl) fromSolid.Add(pl);
+                            if (((l.Any(c => !(c is Line)) ? RingLoop(l.ToList(), Flat, doc.Application.ShortCurveTolerance) : null) ?? PolyLoop(l, Flat, 5 / Mm)) is CurveLoop pl) fromSolid.Add(pl);
                 }
                 loops = AcceptedLoops(doc, typeId, view.Id, fromSolid, out dropped);
                 if (loops.Count > 0) notesOut?.Add($"{what}: outline taken from a cut through the room's volume (its boundary segments double back).");
