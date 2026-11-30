@@ -698,6 +698,10 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-11-30: hub 1.51.1, view_out_zones measures glass, distance zones, elevation bands
+
+`ViewOutTools.cs`: glazing from glass-material solids only (frames, spandrels, solid/clad panels, rooflights excluded; `glass_from` per wall), zones as a distance offset of each passing wall (round ends) instead of square strips, `elevation_views` draws each wall's band and % on elevations, tag text opaque. Lesson 18. Mount Row rerun (02271 (1) and 02272 (1) elevation sketches added): Mount Row front 68-71% (was 95%), terrace sides 48-55%, 5F curtain wall 78-89%; floors 1F-5F 100%, GF 100%, LG 71.5%; total 1,348.2 / 1,376.4 m2 = 98.0%. Not saved.
+
 ### 2026-11-30: hub 1.50.4, view_out_zones and text_table (BREEAM Hea 01 view out, not survey)
 
 New file `ViewOutTools.cs` (registered as `SurveyTools.ViewOut()`): `view_out_zones` (glazing % per external wall, 7 m zones, BS 8206-2 Table 1 depth check, greyed exclusions, tags, wall labels, 7 m dimensions, CSV) and `text_table` (table or key with swatches in a drafting or legend view, placed on sheets). `filled_region`'s room-outline fallbacks moved into `RoomOutline()` for reuse; `sheet_duplicate` gains `empty: true`. 1.50.0-1.50.3 were intermediate stagings; use 1.50.4. Lessons 16-17.

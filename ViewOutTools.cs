@@ -25,6 +25,7 @@ namespace BarrGazetas.RevitMcp
     {
         private const string Hea01Text = "BG Hea01 Text";
         private const string Hea01Line = "BG Hea01 Dimension Line";
+        private static readonly Regex NotGlazing = new Regex("skylight|rooflight|roof light|lantern|solid|clad|opaque|spandrel|louv|blank|insulated panel", RegexOptions.IgnoreCase);
         private static readonly Regex GlazedName = new Regex("glaz|glass|slid|curtain|bifold|terrace|empty|vision", RegexOptions.IgnoreCase);
 
         private static FillPatternElement SolidFill(Document doc) =>
@@ -53,8 +54,9 @@ namespace BarrGazetas.RevitMcp
                 var basis = doc.GetElement(doc.GetDefaultElementTypeId(ElementTypeGroup.TextNoteType)) as TextNoteType ?? all.First();
                 t = (TextNoteType)basis.Duplicate(name);
                 t.get_Parameter(BuiltInParameter.TEXT_SIZE)?.Set(sizeMm / Mm);
-                t.get_Parameter(BuiltInParameter.TEXT_BACKGROUND)?.Set(1); // transparent
             }
+            // opaque (white mask) so tags read over the zone colours. Only this tool's own text types are touched, never a view template.
+            t.get_Parameter(BuiltInParameter.TEXT_BACKGROUND)?.Set(0);
             return t;
         }
 
@@ -140,6 +142,52 @@ namespace BarrGazetas.RevitMcp
             return GeometryCreationUtilities.CreateExtrusionGeometry(new List<CurveLoop> { cl }, XYZ.BasisZ, 1);
         }
 
+        // everything within r of the segment A-B (a stadium), as a 1 ft extrusion
+        private static Solid Stadium(XYZ A, XYZ B, XYZ dir, XYZ m, double r)
+        {
+            var curves = new List<Curve>
+            {
+                Line.CreateBound(A - m * r, B - m * r),
+                Arc.Create(B - m * r, B + m * r, B + dir * r),
+                Line.CreateBound(B + m * r, A + m * r),
+                Arc.Create(A + m * r, A - m * r, A - dir * r),
+            };
+            var cl = CurveLoop.Create(curves);
+            if (!cl.IsCounterclockwise(XYZ.BasisZ)) cl.Flip();
+            return GeometryCreationUtilities.CreateExtrusionGeometry(new List<CurveLoop> { cl }, XYZ.BasisZ, 1);
+        }
+
+        // world boxes of an element's glass: solids whose material is glass (name or class "glass"/"glaz", or mostly transparent)
+        private static List<BoundingBoxXYZ> GlassBoxes(Document doc, Element e)
+        {
+            var list = new List<BoundingBoxXYZ>();
+            var cache = new Dictionary<ElementId, bool>();
+            bool IsGlass(ElementId id)
+            {
+                if (id == null || id == ElementId.InvalidElementId) return false;
+                if (cache.TryGetValue(id, out bool g)) return g;
+                var mat = doc.GetElement(id) as Material;
+                g = mat != null && (Regex.IsMatch(mat.Name + " " + mat.MaterialClass, "glass|glaz", RegexOptions.IgnoreCase) || mat.Transparency >= 50);
+                cache[id] = g; return g;
+            }
+            void Walk(GeometryElement ge)
+            {
+                if (ge == null) return;
+                foreach (var o in ge)
+                {
+                    if (o is GeometryInstance gi) Walk(gi.GetInstanceGeometry());
+                    else if (o is Solid s && s.Volume > 1e-9 && s.Faces.Size > 0 && s.Faces.Cast<Face>().Any(f => IsGlass(f.MaterialElementId)))
+                    {
+                        var pts = s.Edges.Cast<Edge>().SelectMany(ed => ed.Tessellate()).ToList();
+                        if (pts.Count == 0) continue;
+                        list.Add(new BoundingBoxXYZ { Min = new XYZ(pts.Min(p => p.X), pts.Min(p => p.Y), pts.Min(p => p.Z)), Max = new XYZ(pts.Max(p => p.X), pts.Max(p => p.Y), pts.Max(p => p.Z)) });
+                    }
+                }
+            }
+            try { Walk(e.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine })); } catch { }
+            return list;
+        }
+
         // bottom faces of a zone solid as (loops, area ft2)
         private static List<(List<CurveLoop> loops, double area, List<List<XYZ>> rings)> Pieces(Solid s, Func<XYZ, XYZ> flat)
         {
@@ -176,6 +224,7 @@ namespace BarrGazetas.RevitMcp
                     ("dimensions", S("integer", "7 m dimensions per floor (default 2)"), false),
                     ("text_size_mm", S("number", "Tag text size on paper (default 2.5)"), false),
                     ("csv_folder", S("string", "Write walls.csv, zones.csv and depth-check.csv here"), false),
+                    ("elevation_views", Arr("integer", "Elevation views to mark: each external wall facing the view gets a dashed band floor to clear height, labelled floor, wall, glazing %"), false),
                     ("replace", S("boolean", "Clear this tool's earlier drawing in those views first (default true)"), false),
                     ("dry_run", S("boolean", "Do it, report, undo (default true)"), false)),
                 Run = (app, a) =>
@@ -208,6 +257,26 @@ namespace BarrGazetas.RevitMcp
                             var ourTypes = new HashSet<ElementId> { tGreen.Id, tT1.Id, tRed.Id, tGrey.Id };
                             var text = TextType(doc, Hea01Text, textMm);
                             var dimLine = LineStyle(doc, Hea01Line, new Color(0, 112, 192), 1);
+                            // elevation mark-up: outline-only bands with a dashed red edge, cleared once per run
+                            var elevs = Args.Numbers(a, "elevation_views").Select(d => doc.GetElement(new ElementId((long)d)) as View).Where(v => v != null).ToList();
+                            FilledRegionType tBand = null; GraphicsStyle bandLine = null;
+                            if (elevs.Count > 0)
+                            {
+                                var frts = new FilteredElementCollector(doc).OfClass(typeof(FilledRegionType)).Cast<FilledRegionType>().ToList();
+                                tBand = frts.FirstOrDefault(x => x.Name == "BG Hea01 Elevation Band") ?? (FilledRegionType)frts[0].Duplicate("BG Hea01 Elevation Band");
+                                tBand.ForegroundPatternId = ElementId.InvalidElementId; tBand.BackgroundPatternId = ElementId.InvalidElementId; tBand.IsMasking = false;
+                                bandLine = LineStyle(doc, "BG Hea01 Elevation Band", new Color(255, 0, 0), 3);
+                                var dash = new FilteredElementCollector(doc).OfClass(typeof(LinePatternElement)).Cast<LinePatternElement>().FirstOrDefault(p => p.Name.Equals("Dash", StringComparison.OrdinalIgnoreCase));
+                                var cat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines).SubCategories.Cast<Category>().First(c => c.Name == "BG Hea01 Elevation Band");
+                                if (dash != null) cat.SetLinePatternId(dash.Id, GraphicsStyleType.Projection);
+                                if (replace)
+                                    foreach (var ev in elevs)
+                                    {
+                                        var old = new FilteredElementCollector(doc, ev.Id).WhereElementIsNotElementType().ToElements()
+                                            .Where(e => (e is FilledRegion fr && fr.GetTypeId() == tBand.Id) || (e is TextNote tn && tn.GetTypeId() == text.Id)).Select(e => e.Id).ToList();
+                                        if (old.Count > 0) doc.Delete(old);
+                                    }
+                            }
 
                             foreach (var ask in asks)
                             {
@@ -255,27 +324,34 @@ namespace BarrGazetas.RevitMcp
                                         ext.Add((pa, pb, dir, inward, s.ElementId, len));
                                     }
 
-                                // 2. glazing on a 50 mm grid per segment
-                                var cats = new[] { BuiltInCategory.OST_Windows, BuiltInCategory.OST_Doors, BuiltInCategory.OST_CurtainWallPanels };
+                                // 2. glazing on a 50 mm grid per segment. Only GLASS counts: the solids of windows, doors, curtain panels and generic
+                                // models whose material is glass (a window's bounding box also holds its frame and the spandrel panel under it: on
+                                // Mount Row that read 95% for a brick front about half glazed). A window with no glass material falls back to its box.
+                                var cats = new[] { BuiltInCategory.OST_Windows, BuiltInCategory.OST_Doors, BuiltInCategory.OST_CurtainWallPanels, BuiltInCategory.OST_GenericModel };
                                 var box = new Outline(new XYZ(rbb.Min.X - search - 1, rbb.Min.Y - search - 1, zf - 1), new XYZ(rbb.Max.X + search + 1, rbb.Max.Y + search + 1, zf + H + 1));
-                                var cands = new FilteredElementCollector(doc).WherePasses(new ElementMulticategoryFilter(cats.ToList())).WhereElementIsNotElementType()
-                                    .WherePasses(new BoundingBoxIntersectsFilter(box)).ToElements()
-                                    .Where(e =>
-                                    {
-                                        var cat = (BuiltInCategory)e.Category.Id.Value;
-                                        if (cat == BuiltInCategory.OST_Windows) return true;
-                                        string nm = (e as FamilyInstance)?.Symbol?.FamilyName + " " + e.Name + " " + (doc.GetElement(e.GetTypeId())?.Name ?? "");
-                                        return GlazedName.IsMatch(nm);
-                                    })
-                                    .Select(e => e.get_BoundingBox(null)).Where(b => b != null).ToList();
+                                var cands = new List<(BoundingBoxXYZ b, long id, string what)>();
+                                foreach (var e in new FilteredElementCollector(doc).WherePasses(new ElementMulticategoryFilter(cats.ToList())).WhereElementIsNotElementType()
+                                             .WherePasses(new BoundingBoxIntersectsFilter(box)).ToElements())
+                                {
+                                    string what = $"{e.Category?.Name}: {(e as FamilyInstance)?.Symbol?.FamilyName} {e.Name}".Trim();
+                                    // no view out through rooflights, and opaque panels are never glazing even when their material carries glass settings
+                                    // (Mount Row "Solid aluminium clad Panel" read as glass; 1F walls picked up the Wasco skylights of the terrace below)
+                                    if (NotGlazing.IsMatch(what + " " + (doc.GetElement(e.GetTypeId())?.Name ?? ""))) continue;
+                                    var glass = GlassBoxes(doc, e);
+                                    if (glass.Count > 0) foreach (var g in glass) cands.Add((g, e.Id.Value, what));
+                                    else if ((BuiltInCategory)e.Category.Id.Value == BuiltInCategory.OST_Windows && e.get_BoundingBox(null) is BoundingBoxXYZ wb)
+                                    { cands.Add((wb, e.Id.Value, what + " (no glass material: whole window)")); notes.Add($"{floor}: {e.Id.Value} {what} has no glass material, its whole box counted"); }
+                                }
                                 double step = 50 / Mm;
                                 var segInfo = new List<(int i, double glazed, double head)>();
+                                var segSources = new List<HashSet<string>>();
                                 for (int i = 0; i < ext.Count; i++)
                                 {
                                     var (pa, pb, dir, inward, _, len) = ext[i];
                                     int nu = Math.Max(1, (int)Math.Ceiling(len / step)), nz = Math.Max(1, (int)Math.Ceiling(H / step));
                                     var cell = new bool[nu, nz]; double head = 0;
-                                    foreach (var b in cands)
+                                    var srcs = new HashSet<string>(); segSources.Add(srcs);
+                                    foreach (var (b, cid, cwhat) in cands)
                                     {
                                         var corners = new[] { b.Min, b.Max, new XYZ(b.Min.X, b.Max.Y, b.Min.Z), new XYZ(b.Max.X, b.Min.Y, b.Min.Z) };
                                         var al = corners.Select(p => (new XYZ(p.X, p.Y, pa.Z) - pa).DotProduct(dir)).ToList();
@@ -284,6 +360,7 @@ namespace BarrGazetas.RevitMcp
                                         double u0 = Math.Max(0, al.Min()), u1 = Math.Min(len, al.Max()), z0 = Math.Max(0, b.Min.Z - zf), z1 = Math.Min(H, b.Max.Z - zf);
                                         if (u1 - u0 < step / 2 || z1 - z0 < step / 2) continue;
                                         head = Math.Max(head, b.Max.Z - zf);
+                                        srcs.Add($"{cid} {cwhat}");
                                         for (int iu = (int)(u0 / step); iu < Math.Min(nu, (int)Math.Ceiling(u1 / step)); iu++)
                                             for (int iz = (int)(z0 / step); iz < Math.Min(nz, (int)Math.Ceiling(z1 / step)); iz++) cell[iu, iz] = true;
                                     }
@@ -303,15 +380,18 @@ namespace BarrGazetas.RevitMcp
                                     return new { name = $"W{k + 1}", id = g.Key, idx, len, glazed, head, pct, pass = pct >= minPct, longest, depth, req = Required(depth * Mm / 1000) };
                                 }).ToList();
 
-                                // 3-4. zones. One strip per wall across its whole extent (a facade broken by piers is several segments; strips per
-                                // segment left gaps in front of the piers), measured from the wall's main face (its longest segment)
+                                // 3-4. zones = everything within the distance of a passing wall (a 7 m offset of the wall line, round at its ends),
+                                // not a strip square to the wall: square strips left corners next to a glazed facade red or "T1.0" where the
+                                // facade turned into a short blank wall (Mount Row 1F/GF corners). One zone per wall across its whole extent,
+                                // from its main face (a facade broken by piers is several segments).
                                 Solid Strip(dynamic w, double depth)
                                 {
                                     var s = ext[(int)w.longest];
                                     var pts = ((List<int>)w.idx).SelectMany(i => new[] { ext[i].a, ext[i].b }).ToList();
                                     double u0 = pts.Min(p => (p - s.a).DotProduct(s.dir)), u1 = pts.Max(p => (p - s.a).DotProduct(s.dir));
                                     double o0 = Math.Min(0, pts.Min(p => (p - s.a).DotProduct(s.inward)));
-                                    return Rect(s.a + s.dir * u0, s.a + s.dir * u1, s.inward, o0 - 100 / Mm, depth);
+                                    var A = s.a + s.dir * u0 + s.inward * o0; var B = s.a + s.dir * u1 + s.inward * o0;
+                                    return Stadium(A, B, s.dir, s.inward, depth);
                                 }
                                 Solid near = null;
                                 foreach (var w in walls.Where(w => w.pass)) near = Bool(near, Strip(w, D), BooleanOperationsType.Union);
@@ -378,6 +458,32 @@ namespace BarrGazetas.RevitMcp
                                     }
                                 }
 
+                                // elevations: each wall of a metre or more facing the view, as a band floor to clear height
+                                foreach (var ev in elevs)
+                                {
+                                    var en = ev.ViewDirection; var eo = ev.Origin;
+                                    XYZ EF(XYZ p) => p - en.Multiply((p - eo).DotProduct(en));
+                                    foreach (var w in walls.Where(w => w.len >= 1000 / Mm || w.glazed > 0))
+                                    {
+                                        var s = ext[w.longest];
+                                        if (Math.Abs(s.dir.DotProduct(en)) > 0.15 || (-s.inward).DotProduct(en) < 0.5) continue;
+                                        var pts = w.idx.SelectMany(i => new[] { ext[i].a, ext[i].b }).ToList();
+                                        double u0 = pts.Min(p => (p - s.a).DotProduct(s.dir)), u1 = pts.Max(p => (p - s.a).DotProduct(s.dir));
+                                        XYZ P(double u, double z) { var q = s.a + s.dir * u; return EF(new XYZ(q.X, q.Y, zf + z)); }
+                                        var corners = new[] { P(u0, 0), P(u1, 0), P(u1, H), P(u0, H) };
+                                        try
+                                        {
+                                            var loop = CurveLoop.Create(Enumerable.Range(0, 4).Select(k => (Curve)Line.CreateBound(corners[k], corners[(k + 1) % 4])).ToList());
+                                            var fr = FilledRegion.Create(doc, tBand.Id, ev.Id, new List<CurveLoop> { loop });
+                                            if (FilledRegion.IsValidLineStyleIdForFilledRegion(doc, bandLine.Id)) fr.SetLineStyleId(bandLine.Id);
+                                            ev.SetElementOverrides(fr.Id, new OverrideGraphicSettings().SetSurfaceTransparency(100));
+                                            TextNote.Create(doc, ev.Id, P((u0 + u1) / 2, H * 0.5), $"{floor} {w.name}\n{w.pct:0}% glazed - {(w.pass ? "PASS" : "FAIL")}",
+                                                new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
+                                        }
+                                        catch (Exception ex) { notes.Add($"{floor} {w.name} on {ev.Name}: {ex.Message}"); }
+                                    }
+                                }
+
                                 var wallsJson = new JsonArray();
                                 foreach (var w in walls)
                                 {
@@ -386,6 +492,7 @@ namespace BarrGazetas.RevitMcp
                                         ["wall"] = w.name, ["element_id"] = w.id, ["length_m"] = Math.Round(w.len * Mm / 1000, 2), ["glazed_m2"] = Math.Round(w.glazed * ft2, 2),
                                         ["glazing_pct"] = Math.Round(w.pct, 1), ["head_m"] = Math.Round(w.head * Mm / 1000, 2), ["pass"] = w.pass,
                                         ["room_depth_m"] = Math.Round(w.depth * Mm / 1000, 2), ["table_required_pct"] = w.req, ["table_pass"] = w.pass && w.pct >= w.req,
+                                        ["glass_from"] = new JsonArray(w.idx.SelectMany(i => segSources[i]).Distinct().Take(8).Select(x => (JsonNode)x).ToArray()),
                                     });
                                     wallCsv.AppendLine($"{floor},{w.name},{w.id},{w.len * Mm / 1000:0.00},{w.len * H * ft2:0.00},{w.glazed * ft2:0.00},{w.pct:0.0},{w.head * Mm / 1000:0.00},{(w.pass ? "Passes (>=20%)" : "Fails")}");
                                     if (w.pass) depthCsv.AppendLine($"{floor},{w.name},{w.depth * Mm / 1000:0.00},{w.head * Mm / 1000:0.00},{w.pct:0.0},{w.req:0},{(w.pct >= w.req ? "Pass" : "Fail")}");
