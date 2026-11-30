@@ -698,6 +698,12 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-11-30: hub 1.48.2, new tool filled_region (plan mark-up, not survey)
+
+New file `ViewMarkupTools.cs` (registered in `Hub.cs` as `SurveyTools.ViewMarkup()`). `filled_region` draws filled regions in one view: one per room (`room_ids`, finish boundary, holes kept) and/or one per loop of points (`loops`, model mm). Boundary line style and an outline-only region type are made if missing (defaults "BG Red Dashed", "BG Outline Only"); each region gets a 100% transparency override so room colour fills show through; `label` goes in Comments and `replace: true` redraws. Dry run by default; does not save. 1.48.0/1.48.1 were intermediate stagings (no fallback for `offset_mm`, region hid the colour fill); use 1.48.2.
+
+Run on Mount Row (Mihai's local copy of the live central, not saved, not synced): BREEAM Hea 01 relevant area on "Proposed - Second Floor Copy 1" (sheet 02202 (1), View Type "xx Sketch"): room 60 Office, 219.39 m² (matches the 219 m² NIA in the Stage 3 report), cores/WCs/risers/lifts excluded. `offset_mm: 100` fell back to the room line (short jogs). Lesson 13 in `docs/SHEET-LESSONS.md`.
+
 ### 2026-11-26: hub 1.44.1, new tool rotate_plan_views (sheet work, not survey)
 
 New file `SheetViewTools.cs` (registered in `Hub.cs` as `SurveyTools.SheetViews()`). `rotate_plan_views` turns the plans on a set of sheets by an angle through a scope box: a turned copy of the scope box most plans use (default), given to the chosen plans; plans with no scope box get it too, so all floors share one crop. Each viewport is moved so the scope-box centre lands at one spot on every sheet (exports stack), each title is put back on the sheet (or where `title_like_sheet`'s title sits), and grid bubbles are set to the top/left ends (`bubbles: top_left`). Re-runs reuse the turned box by name and never turn twice. Dry run by default; does not save.
