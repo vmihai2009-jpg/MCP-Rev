@@ -237,6 +237,247 @@ namespace BarrGazetas.RevitMcp
 
         public static IEnumerable<RevitTool> ViewOut()
         {
+            // 1.54.0: facade_glazing. The BREEAM view-out glazing % the way Mihai draws it: the facade is the building's whole face on an
+            // elevation (party wall to party wall), cut into one band per floor from that level to the next; the glass is EVERY glazed
+            // opening on that face in the band (shopfronts of other rooms, set-back curtain walls), whatever room is behind it.
+            yield return new RevitTool
+            {
+                Name = "facade_glazing",
+                Write = true,
+                Description = "Glazing % of a facade, per floor and in total, drawn on an elevation: each floor's band = the facade's full width (party wall to party wall, found from the external walls of every room on those floors that face the view) x that level to the next one up; " +
+                              "glass = every window, glazed door and glazed curtain panel on the face (from front_offset_mm in front of to setback_mm behind the facade line, so set-back glazing counts and internal partitions don't), clipped to the band, union area. " +
+                              "Draws the bands (solid red) and the openings (blue) with 'facade m2 / glass m2 = %' per floor and a whole-facade total; clears this tool's and view_out_zones' earlier mark-up in the view. dry_run (default true). One undo step. Does not save.",
+                InputSchema = Schema(
+                    ("elevation_view_id", S("integer", "The elevation view"), true),
+                    ("levels", Arr("string", "Floors to assess, bottom up (level names); each band runs to the next level above in the model"), true),
+                    ("top_level", S("string", "Level the top band runs to (default the next level above the last floor)"), false),
+                    ("setback_mm", S("number", "Glazing up to this far behind the facade line counts (default 4000)"), false),
+                    ("front_offset_mm", S("number", "...and this far in front of it (default 1000)"), false),
+                    ("min_pct", S("number", "Pass mark (default 20)"), false),
+                    ("from_regions", S("boolean", "Count the bands and glass regions as they are drawn (after a person corrected them) instead of finding them; only the labels are redrawn"), false),
+                    ("dry_run", S("boolean", "Do it, report, undo (default true)"), false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    var cmp = StringComparison.OrdinalIgnoreCase;
+                    bool dry = Args.Bool(a, "dry_run") ?? true;
+                    var ev = doc.GetElement(new ElementId(Args.Long(a, "elevation_view_id") ?? -1)) as View ?? throw new ArgumentException("No such view.");
+                    double setback = (Args.Dbl(a, "setback_mm") ?? 4000) / Mm, front = (Args.Dbl(a, "front_offset_mm") ?? 1000) / Mm, minPct = Args.Dbl(a, "min_pct") ?? 20;
+                    var allLevels = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => l.Elevation).ToList();
+                    var floorNames = Args.Strings(a, "levels");
+                    var floors = floorNames.Select(n => allLevels.FirstOrDefault(l => l.Name.Equals(n, cmp)) ?? throw new ArgumentException($"No level \"{n}\".")).OrderBy(l => l.Elevation).ToList();
+                    var topLevel = Args.Str(a, "top_level") is string tl ? allLevels.FirstOrDefault(l => l.Name.Equals(tl, cmp)) : null;
+                    var vd = ev.ViewDirection; var eo = ev.Origin; var right = ev.RightDirection;
+                    XYZ EF(XYZ p) => p - vd.Multiply((p - eo).DotProduct(vd));
+                    var phase = doc.GetElement(ev.get_Parameter(BuiltInParameter.VIEW_PHASE)?.AsElementId() ?? ElementId.InvalidElementId) as Phase;
+                    var rows = new JsonArray(); var notes = new List<string>();
+                    double totF = 0, totG = 0;
+                    List<string> revit = null;
+                    try
+                    {
+                        revit = BuildTools.Tx.Run(doc, "MCP: facade glazing", () =>
+                        {
+                            var text = TextType(doc, Hea01Text, 2.5);
+                            var tGlaze = SolidRegionType(doc, "BG Hea01 Blue - window opening", new Color(0, 112, 192));
+                            var frts = new FilteredElementCollector(doc).OfClass(typeof(FilledRegionType)).Cast<FilledRegionType>().ToList();
+                            var tBand = frts.FirstOrDefault(x => x.Name == "BG Hea01 Facade Band") ?? (FilledRegionType)frts[0].Duplicate("BG Hea01 Facade Band");
+                            tBand.ForegroundPatternId = ElementId.InvalidElementId; tBand.BackgroundPatternId = ElementId.InvalidElementId; tBand.IsMasking = false;
+                            var bandLine = LineStyle(doc, "BG Hea01 Facade Band", new Color(255, 0, 0), 6);
+                            if (Args.Bool(a, "from_regions") == true)
+                            {
+                                // the person has corrected the regions by hand: count what is drawn. Bands = "BG Hea01 Facade Band" regions,
+                                // glass = "BG Hea01 Blue - window opening" regions; each blue counts in the band holding its centre; areas are
+                                // Revit's own region areas. Only the labels are redrawn.
+                                double A(FilledRegion fr) => fr.get_Parameter(BuiltInParameter.HOST_AREA_COMPUTED)?.AsDouble() ?? 0;
+                                var regs = new FilteredElementCollector(doc, ev.Id).OfClass(typeof(FilledRegion)).Cast<FilledRegion>().ToList();
+                                (double u0, double u1, double z0, double z1) Ext(Element e)
+                                {
+                                    var b = e.get_BoundingBox(ev);
+                                    var cs = new[] { b.Min, b.Max, new XYZ(b.Min.X, b.Max.Y, b.Min.Z), new XYZ(b.Max.X, b.Min.Y, b.Max.Z) }.Select(p => b.Transform.OfPoint(p)).ToList();
+                                    return (cs.Min(p => p.DotProduct(right)), cs.Max(p => p.DotProduct(right)), cs.Min(p => p.Z), cs.Max(p => p.Z));
+                                }
+                                var bands = regs.Where(r => r.GetTypeId() == tBand.Id).Select(r => (r, e: Ext(r))).OrderBy(x => x.e.z0).ToList();
+                                var blues = regs.Where(r => r.GetTypeId() == tGlaze.Id).Select(r => (r, e: Ext(r))).ToList();
+                                var others = regs.Where(r => r.GetTypeId() != tBand.Id && r.GetTypeId() != tGlaze.Id).GroupBy(r => doc.GetElement(r.GetTypeId())?.Name).Select(g => $"{g.Count()} x \"{g.Key}\"").ToList();
+                                if (others.Count > 0) notes.Add("Other filled regions in the view, not counted: " + string.Join(", ", others));
+                                var oldText = new FilteredElementCollector(doc, ev.Id).OfClass(typeof(TextNote)).Where(t => t.GetTypeId() == text.Id).Select(t => t.Id).ToList();
+                                if (oldText.Count > 0) doc.Delete(oldText);
+                                double ft2r = 0.09290304, zTopR = double.MinValue, uMid = 0;
+                                var used = new HashSet<long>();
+                                for (int k = 0; k < bands.Count; k++)
+                                {
+                                    var (br, be) = bands[k];
+                                    var mine = blues.Where(x => !used.Contains(x.r.Id.Value)).Where(x =>
+                                    {
+                                        double cu = (x.e.u0 + x.e.u1) / 2, cz = (x.e.z0 + x.e.z1) / 2;
+                                        return cu >= be.u0 && cu <= be.u1 && cz >= be.z0 && cz <= be.z1;
+                                    }).ToList();
+                                    foreach (var x in mine) used.Add(x.r.Id.Value);
+                                    double fa = A(br), ga = mine.Sum(x => A(x.r)), pct = fa > 0 ? 100 * ga / fa : 0;
+                                    totF += fa; totG += ga; zTopR = Math.Max(zTopR, be.z1); uMid = (be.u0 + be.u1) / 2;
+                                    string nm = k < floors.Count ? floors[k].Name : $"Band {k + 1}";
+                                    var at = EF(eo + right * (uMid - eo.DotProduct(right)) + XYZ.BasisZ * ((be.z0 + be.z1) / 2 - eo.Z));
+                                    TextNote.Create(doc, ev.Id, at, $"{nm}\nfacade {fa * ft2r:0.0} m² / glass {ga * ft2r:0.0} m²\n= {pct:0}% - {(pct >= minPct ? "PASS" : "FAIL")}",
+                                        new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
+                                    rows.Add(new JsonObject { ["floor"] = nm, ["facade_m2"] = Math.Round(fa * ft2r, 2), ["glass_m2"] = Math.Round(ga * ft2r, 2), ["pct"] = Math.Round(pct, 1), ["pass"] = pct >= minPct, ["glass_regions"] = mine.Count, ["band_id"] = br.Id.Value });
+                                }
+                                int stray = blues.Count(x => !used.Contains(x.r.Id.Value));
+                                if (stray > 0) notes.Add($"{stray} blue region(s) outside every band, not counted.");
+                                if (bands.Count > 0)
+                                {
+                                    double tpr = totF > 0 ? 100 * totG / totF : 0;
+                                    var atT = EF(eo + right * (uMid - eo.DotProduct(right)) + XYZ.BasisZ * (zTopR + 1500 / Mm - eo.Z));
+                                    TextNote.Create(doc, ev.Id, atT, $"WHOLE FACADE: facade {totF * ft2r:0.0} m² / glass {totG * ft2r:0.0} m² = {tpr:0}% - {(tpr >= minPct ? "PASS" : "FAIL")} (≥{minPct:0}%)",
+                                        new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
+                                }
+                                if (dry) throw new DryRunDone();
+                                return;
+                            }
+                            var oldBand = frts.FirstOrDefault(x => x.Name == "BG Hea01 Elevation Band");
+                            var clear = new FilteredElementCollector(doc, ev.Id).WhereElementIsNotElementType().ToElements()
+                                .Where(e => (e is FilledRegion fr && (fr.GetTypeId() == tBand.Id || fr.GetTypeId() == tGlaze.Id || (oldBand != null && fr.GetTypeId() == oldBand.Id))) || (e is TextNote tn && tn.GetTypeId() == text.Id))
+                                .Select(e => e.Id).ToList();
+                            if (clear.Count > 0) doc.Delete(clear);
+
+                            // facade line and width: external room boundary segments facing the view, every room on the floors assessed
+                            double dFront = double.MinValue, u0 = double.MaxValue, u1 = double.MinValue;
+                            var floorFront = new Dictionary<long, double>();
+                            var rooms = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType().OfType<Room>()
+                                .Where(r => r.Area > 0 && floors.Any(f => f.Id == r.LevelId) && (phase == null || r.get_Parameter(BuiltInParameter.ROOM_PHASE)?.AsElementId() == phase.Id)).ToList();
+                            foreach (var room in rooms)
+                            {
+                                double zt = room.get_BoundingBox(null).Min.Z + 1000 / Mm;
+                                foreach (var ring in room.GetBoundarySegments(new SpatialElementBoundaryOptions { SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish }) ?? new List<IList<BoundarySegment>>())
+                                    foreach (var s in ring)
+                                    {
+                                        var c = s.GetCurve(); XYZ pa = c.GetEndPoint(0), pb = c.GetEndPoint(1);
+                                        var dir = new XYZ(pb.X - pa.X, pb.Y - pa.Y, 0); if (dir.GetLength() < 1000 / Mm) continue; dir = dir.Normalize();
+                                        var nrm = new XYZ(-dir.Y, dir.X, 0); if (nrm.DotProduct(vd) < 0) nrm = -nrm;
+                                        if (nrm.DotProduct(vd) < 0.95) continue;
+                                        var mid = (pa + pb) / 2;
+                                        XYZ P(double mm) => new XYZ(mid.X + nrm.X * mm / Mm, mid.Y + nrm.Y * mm / Mm, zt);
+                                        if (!room.IsPointInRoom(P(-300))) continue; // the room must be behind this edge
+                                        if (new[] { 400.0, 800.0, 1500.0, 3000.0, 6000.0 }.Any(mm => doc.GetRoomAtPoint(P(mm), phase) != null)) continue; // a room in front: not the facade
+                                        dFront = Math.Max(dFront, mid.DotProduct(vd));
+                                        // each floor has its own facade line (Mount Row rear: GF projects, the floors above step back behind terraces)
+                                        floorFront[room.LevelId.Value] = Math.Max(floorFront.TryGetValue(room.LevelId.Value, out var ff) ? ff : double.MinValue, mid.DotProduct(vd));
+                                        foreach (var p in new[] { pa, pb }) { double u = p.DotProduct(right); u0 = Math.Min(u0, u); u1 = Math.Max(u1, u); }
+                                    }
+                            }
+                            if (dFront == double.MinValue) throw new InvalidOperationException("No external room edge faces this elevation on those floors.");
+                            // party wall to party wall: rooms stop at the party walls' inner faces; carry the band out over the party walls
+                            // (walls square to the facade, near either end, reaching the front) to their outer faces
+                            {
+                                double reach = 1500 / Mm; double nu0 = u0, nu1 = u1;
+                                foreach (var w in new FilteredElementCollector(doc).OfClass(typeof(Wall)).Cast<Wall>())
+                                {
+                                    if (!(w.Location is LocationCurve lc) || !(lc.Curve is Line ln)) continue;
+                                    if (Math.Abs(ln.Direction.DotProduct(vd)) < 0.95) continue;
+                                    var wb = w.get_BoundingBox(null); if (wb == null) continue;
+                                    if (wb.Max.Z < rooms.Min(r => r.get_BoundingBox(null).Min.Z) || wb.Min.Z > rooms.Max(r => r.get_BoundingBox(null).Max.Z)) continue;
+                                    var cs = new[] { wb.Min, wb.Max, new XYZ(wb.Min.X, wb.Max.Y, 0), new XYZ(wb.Max.X, wb.Min.Y, 0) };
+                                    double wu0 = cs.Min(p => p.DotProduct(right)), wu1 = cs.Max(p => p.DotProduct(right)), wd1 = cs.Max(p => p.DotProduct(vd));
+                                    if (wd1 < dFront - 1000 / Mm) continue;
+                                    if (wu1 <= u0 + 100 / Mm && wu1 >= u0 - 300 / Mm && wu0 >= u0 - reach) nu0 = Math.Min(nu0, wu0);
+                                    if (wu0 >= u1 - 100 / Mm && wu0 <= u1 + 300 / Mm && wu1 <= u1 + reach) nu1 = Math.Max(nu1, wu1);
+                                }
+                                if (nu0 < u0 || nu1 > u1) notes.Add($"Band carried over the party walls: {(u0 - nu0) * Mm:0} mm left, {(nu1 - u1) * Mm:0} mm right.");
+                                u0 = nu0; u1 = nu1;
+                            }
+                            // Level.Elevation is from the elevation base (Mount Row: GF 24,490 mm) while geometry is in internal coordinates
+                            // (GF doors at about 0): take the offset from a room on an assessed level (its bottom less its base offset)
+                            double dz = 0;
+                            var r0 = rooms.FirstOrDefault();
+                            if (r0 != null)
+                            {
+                                var lv0 = (Level)doc.GetElement(r0.LevelId);
+                                dz = r0.get_BoundingBox(null).Min.Z - (r0.get_Parameter(BuiltInParameter.ROOM_LOWER_OFFSET)?.AsDouble() ?? 0) - lv0.Elevation;
+                            }
+
+                            // openings on the face
+                            var cats = new[] { BuiltInCategory.OST_Windows, BuiltInCategory.OST_Doors, BuiltInCategory.OST_CurtainWallPanels };
+                            var cands = new List<(double u0, double u1, double z0, double z1, string what, double dmin, double dmax)>();
+                            double dBack = floorFront.Count > 0 ? floorFront.Values.Min() : dFront;
+                            foreach (var e in new FilteredElementCollector(doc).WherePasses(new ElementMulticategoryFilter(cats.ToList())).WhereElementIsNotElementType().ToElements())
+                            {
+                                string what = $"{e.Id.Value} {e.Category?.Name}: {(e as FamilyInstance)?.Symbol?.FamilyName} {e.Name}".Trim();
+                                string all = what + " " + (doc.GetElement(e.GetTypeId())?.Name ?? "");
+                                if (Rooflight.IsMatch(all)) continue;
+                                var cat = (BuiltInCategory)e.Category.Id.Value;
+                                bool glassName = Regex.IsMatch(all, "glass|glaz|vision", RegexOptions.IgnoreCase);
+                                var bb = e.get_BoundingBox(null); if (bb == null) continue;
+                                // quick reject on depth before the geometry walk
+                                var bc = new[] { bb.Min, bb.Max, new XYZ(bb.Min.X, bb.Max.Y, 0), new XYZ(bb.Max.X, bb.Min.Y, 0) }.Select(p => p.DotProduct(vd)).ToList();
+                                if (bc.Max() < dBack - setback || bc.Min() > dFront + front) continue;
+                                if (cat != BuiltInCategory.OST_Windows && !glassName && (NotGlazing.IsMatch(all) || GlassBoxes(doc, e).Count == 0)) continue;
+                                var pts = SolidPoints(e); if (pts.Count == 0) continue;
+                                double dmax = pts.Max(p => p.DotProduct(vd)), dmin = pts.Min(p => p.DotProduct(vd));
+                                if (dmax < dBack - setback || dmin > dFront + front) continue;
+                                double pu0 = pts.Min(p => p.DotProduct(right)), pu1 = pts.Max(p => p.DotProduct(right));
+                                // glazing square to the facade (internal screens, side returns) shows edge-on as a thin strip: not on this face
+                                if (pu1 - pu0 < dmax - dmin) continue;
+                                // blue = the glass itself, pane by pane (the element's outline overshot: frames, thresholds and tracks below the
+                                // floor, sliding-door rails); an element with no glass material keeps its outline
+                                var panes = GlassBoxes(doc, e);
+                                if (panes.Count == 0) { cands.Add((pu0, pu1, pts.Min(p => p.Z), pts.Max(p => p.Z), what, dmin, dmax)); continue; }
+                                foreach (var g in panes)
+                                {
+                                    var gc = new[] { g.Min, g.Max, new XYZ(g.Min.X, g.Max.Y, g.Min.Z), new XYZ(g.Max.X, g.Min.Y, g.Min.Z) };
+                                    double gu0 = gc.Min(p => p.DotProduct(right)), gu1 = gc.Max(p => p.DotProduct(right));
+                                    if (gu1 - gu0 < 25 / Mm) continue; // a pane seen edge-on
+                                    cands.Add((gu0, gu1, g.Min.Z, g.Max.Z, what, dmin, dmax));
+                                }
+                            }
+
+                            XYZ Pt(double u, double z) { var q = eo + right * (u - eo.DotProduct(right)); return EF(new XYZ(q.X, q.Y, z)); }
+                            CurveLoop Box(double ua, double ub, double za, double zb)
+                            {
+                                var c4 = new[] { Pt(ua, za), Pt(ub, za), Pt(ub, zb), Pt(ua, zb) };
+                                return CurveLoop.Create(Enumerable.Range(0, 4).Select(k => (Curve)Line.CreateBound(c4[k], c4[(k + 1) % 4])).ToList());
+                            }
+                            double ft2 = 0.09290304, zTop = double.MinValue;
+                            for (int f = 0; f < floors.Count; f++)
+                            {
+                                var lv = floors[f];
+                                var next = f + 1 < floors.Count ? floors[f + 1] : (topLevel ?? allLevels.FirstOrDefault(l => l.Elevation > lv.Elevation + 1));
+                                if (next == null) { notes.Add($"{lv.Name}: no level above"); continue; }
+                                double za = lv.Elevation + dz, zb = next.Elevation + dz; zTop = Math.Max(zTop, zb);
+                                double fFront = floorFront.TryGetValue(lv.Id.Value, out var lf) ? lf : dFront;
+                                var onFace = cands.Where(c => c.dmax >= fFront - setback && c.dmin <= fFront + front).ToList();
+                                var rects = onFace.Where(c => c.u1 > u0 && c.u0 < u1 && c.z1 > za && c.z0 < zb)
+                                    .Select(c => (Math.Max(c.u0, u0), Math.Min(c.u1, u1), Math.Max(c.z0, za), Math.Min(c.z1, zb))).Where(r => r.Item2 - r.Item1 > 25 / Mm && r.Item4 - r.Item3 > 25 / Mm).ToList();
+                                double fa = (u1 - u0) * (zb - za), ga = UnionArea(rects);
+                                totF += fa; totG += ga;
+                                var band = FilledRegion.Create(doc, tBand.Id, ev.Id, new List<CurveLoop> { Box(u0, u1, za, zb) });
+                                if (FilledRegion.IsValidLineStyleIdForFilledRegion(doc, bandLine.Id)) band.SetLineStyleId(bandLine.Id);
+                                ev.SetElementOverrides(band.Id, new OverrideGraphicSettings().SetSurfaceTransparency(100));
+                                foreach (var r in rects)
+                                {
+                                    var bl = FilledRegion.Create(doc, tGlaze.Id, ev.Id, new List<CurveLoop> { Box(r.Item1, r.Item2, r.Item3, r.Item4) });
+                                    ev.SetElementOverrides(bl.Id, new OverrideGraphicSettings().SetSurfaceTransparency(50));
+                                }
+                                double pct = fa > 0 ? 100 * ga / fa : 0;
+                                TextNote.Create(doc, ev.Id, Pt((u0 + u1) / 2, (za + zb) / 2), $"{lv.Name}\nfacade {fa * ft2:0.0} m² / glass {ga * ft2:0.0} m²\n= {pct:0}% - {(pct >= minPct ? "PASS" : "FAIL")}",
+                                    new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
+                                rows.Add(new JsonObject
+                                {
+                                    ["floor"] = lv.Name, ["to_level"] = next.Name, ["width_m"] = Math.Round((u1 - u0) * Mm / 1000, 2), ["height_m"] = Math.Round((zb - za) * Mm / 1000, 2),
+                                    ["facade_m2"] = Math.Round(fa * ft2, 2), ["glass_m2"] = Math.Round(ga * ft2, 2), ["pct"] = Math.Round(pct, 1), ["pass"] = pct >= minPct,
+                                    ["openings"] = onFace.Count(c => c.u1 > u0 && c.u0 < u1 && c.z1 > za && c.z0 < zb),
+                                });
+                            }
+                            double tp = totF > 0 ? 100 * totG / totF : 0;
+                            TextNote.Create(doc, ev.Id, Pt((u0 + u1) / 2, zTop + 1500 / Mm), $"WHOLE FACADE: facade {totF * ft2:0.0} m² / glass {totG * ft2:0.0} m² = {tp:0}% - {(tp >= minPct ? "PASS" : "FAIL")} (≥{minPct:0}%)",
+                                new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
+                            if (dry) throw new DryRunDone();
+                        });
+                    }
+                    catch (DryRunDone) { }
+                    double tot = totF > 0 ? 100 * totG / totF : 0;
+                    return new { dry_run = dry, elevation = ev.Name, floors = rows, facade_m2 = Math.Round(totF * 0.09290304, 2), glass_m2 = Math.Round(totG * 0.09290304, 2), pct = Math.Round(tot, 1), notes, revit, undo = dry ? "Nothing changed (dry run)." : "One undo step in Revit. Not saved." };
+                }
+            };
+
             yield return new RevitTool
             {
                 Name = "view_out_zones",
@@ -642,7 +883,7 @@ namespace BarrGazetas.RevitMcp
             {
                 Name = "text_table",
                 Write = true,
-                Description = "Draw a table (or a key) as text and lines in a drafting view or a legend view, made if missing (a legend is made by duplicating any legend), at 1:1 so sizes are paper mm. rows = [[cell, ...], ...]; a cell starting \"#RRGGBB \" gets a colour swatch before its text. " +
+                Description = "Draw a table (or a key) as text and lines in a drafting view or a legend view, made if missing (a legend is made by duplicating any legend), at 1:1 so sizes are paper mm. rows = [[cell, ...], ...]; a cell may start with a swatch: \"#RRGGBB \" solid fill, \"[#RRGGBB] \" outline box, \"~#RRGGBB \" dashed line, \"-#RRGGBB \" line; \"## \" makes it a heading. " +
                               "place_on = [{ sheet_number, x_mm?, y_mm?, in_place_of? }]: the view is put on those sheets (a legend can go on many, a drafting view on one), at x/y (sheet mm, box centre) or in place of the viewport of the view named in_place_of (that viewport is removed, its view kept). " +
                               "Redrawing the same view replaces its contents. dry_run (default true). One undo step. Does not save.",
                 InputSchema = Schema(
@@ -654,7 +895,10 @@ namespace BarrGazetas.RevitMcp
                     ("row_height_mm", S("number", "Row height on paper (default 7)"), false),
                     ("text_size_mm", S("number", "Text size (default 2.5)"), false),
                     ("grid", S("boolean", "Draw the table lines (default true)"), false),
-                    ("notes", Arr("string", "Lines of text under the table"), false),
+                    ("notes", Arr("string", "Lines of text under the table (\"## \" = bold)"), false),
+                    ("notes_box", S("boolean", "Frame the notes (default false)"), false),
+                    ("no_title", S("boolean", "Give the view's viewports a type that shows no title (default false)"), false),
+                    ("notes_width_mm", S("number", "Width of the notes frame (default the table width)"), false),
                     ("place_on", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "object" }, ["description"] = "[{ sheet_number, x_mm?, y_mm?, in_place_of? }]" }, false),
                     ("dry_run", S("boolean", "Do it, report, undo (default true)"), false)),
                 Run = (app, a) =>
@@ -710,18 +954,45 @@ namespace BarrGazetas.RevitMcp
                                 {
                                     string cell = c < rows[r].Count ? rows[r][c] : "";
                                     double tx = x + 1.5;
-                                    var m = Regex.Match(cell, "^#([0-9A-Fa-f]{6})\\s*(.*)$", RegexOptions.Singleline);
+                                    // swatches (as in the office's legends: a 4:1 sample, then the text):
+                                    //   "#RRGGBB text"  solid fill      "[#RRGGBB] text"  outline box      "~#RRGGBB text"  dashed line      "-#RRGGBB text"  solid line
+                                    // a cell starting "## " is a heading (bold)
+                                    var m = Regex.Match(cell, "^(\\[#|~#|-#|#)([0-9A-Fa-f]{6})\\]?\\s*(.*)$", RegexOptions.Singleline);
+                                    bool heading = cell.StartsWith("## ");
+                                    if (heading) cell = cell.Substring(3);
                                     if (m.Success)
                                     {
-                                        var hex = m.Groups[1].Value;
+                                        string kindS = m.Groups[1].Value, hex = m.Groups[2].Value.ToUpperInvariant();
                                         var col = new Color(Convert.ToByte(hex.Substring(0, 2), 16), Convert.ToByte(hex.Substring(2, 2), 16), Convert.ToByte(hex.Substring(4, 2), 16));
-                                        var st = SolidRegionType(doc, "BG Swatch " + hex.ToUpperInvariant(), col);
-                                        double sx = x + 1.5, sy = y - rh + 1.2, s = rh - 2.4;
-                                        var pts = new[] { new XYZ(sx, sy, 0), new XYZ(sx + 2 * s, sy, 0), new XYZ(sx + 2 * s, sy + s, 0), new XYZ(sx, sy + s, 0) }.Select(p => p * mm).ToList();
-                                        FilledRegion.Create(doc, st.Id, view.Id, new List<CurveLoop> { CurveLoop.Create(Enumerable.Range(0, 4).Select(i => (Curve)Line.CreateBound(pts[i], pts[(i + 1) % 4])).ToList()) });
-                                        cell = m.Groups[2].Value; tx = x + 3 + 2 * s;
+                                        double s = Math.Min(rh - 2.4, 5), sw = 4 * s, sx = x + 1.5, sy = y - rh / 2 - s / 2;
+                                        var pts = new[] { new XYZ(sx, sy, 0), new XYZ(sx + sw, sy, 0), new XYZ(sx + sw, sy + s, 0), new XYZ(sx, sy + s, 0) }.Select(p => p * mm).ToList();
+                                        var loop = CurveLoop.Create(Enumerable.Range(0, 4).Select(i => (Curve)Line.CreateBound(pts[i], pts[(i + 1) % 4])).ToList());
+                                        if (kindS == "#") FilledRegion.Create(doc, SolidRegionType(doc, "BG Swatch " + hex, col).Id, view.Id, new List<CurveLoop> { loop });
+                                        else if (kindS == "[#")
+                                        {
+                                            var frts = new FilteredElementCollector(doc).OfClass(typeof(FilledRegionType)).Cast<FilledRegionType>().ToList();
+                                            var ot = frts.FirstOrDefault(t => t.Name == "BG Swatch Outline") ?? (FilledRegionType)frts[0].Duplicate("BG Swatch Outline");
+                                            ot.ForegroundPatternId = ElementId.InvalidElementId; ot.BackgroundPatternId = ElementId.InvalidElementId; ot.IsMasking = false;
+                                            var fr = FilledRegion.Create(doc, ot.Id, view.Id, new List<CurveLoop> { loop });
+                                            var ls = LineStyle(doc, "BG Swatch Line " + hex, col, 6);
+                                            if (FilledRegion.IsValidLineStyleIdForFilledRegion(doc, ls.Id)) fr.SetLineStyleId(ls.Id);
+                                        }
+                                        else
+                                        {
+                                            string lsName = (kindS == "~#" ? "BG Swatch Dashed " : "BG Swatch Line ") + hex;
+                                            var ls = LineStyle(doc, lsName, col, 5);
+                                            if (kindS == "~#")
+                                            {
+                                                var dash = new FilteredElementCollector(doc).OfClass(typeof(LinePatternElement)).Cast<LinePatternElement>().FirstOrDefault(p => p.Name.Equals("Dash", StringComparison.OrdinalIgnoreCase));
+                                                var catL = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines).SubCategories.Cast<Category>().First(cc => cc.Name == lsName);
+                                                if (dash != null) catL.SetLinePatternId(dash.Id, GraphicsStyleType.Projection);
+                                            }
+                                            var dl = doc.Create.NewDetailCurve(view, Line.CreateBound(new XYZ(sx, sy + s / 2, 0) * mm, new XYZ(sx + sw, sy + s / 2, 0) * mm));
+                                            dl.LineStyle = ls;
+                                        }
+                                        cell = m.Groups[3].Value; tx = x + 4 + sw;
                                     }
-                                    if (cell.Length > 0) TextNote.Create(doc, view.Id, new XYZ(tx * mm, (y - rh / 2 + ts / 2) * mm, 0), cell, text.Id);
+                                    if (cell.Length > 0) TextNote.Create(doc, view.Id, new XYZ(tx * mm, (y - rh / 2 + ts / 2) * mm, 0), cell, (heading ? bold : text).Id);
                                     x += widths[c];
                                 }
                                 y -= rh;
@@ -732,9 +1003,22 @@ namespace BarrGazetas.RevitMcp
                                 double x = 0;
                                 for (int c = 0; c <= cols; c++) { doc.Create.NewDetailCurve(view, Line.CreateBound(new XYZ(x * mm, 0, 0), new XYZ(x * mm, -rows.Count * rh * mm, 0))); if (c < cols) x += widths[c]; }
                             }
-                            // notes: plain lines under the table (long text that would spill across the columns)
-                            double ny = y - rh * 0.8;
-                            foreach (var line in Args.Strings(a, "notes")) { TextNote.Create(doc, view.Id, new XYZ(0, ny * mm, 0), line, text.Id); ny -= ts * 2; }
+                            // notes: plain lines under the table (long text that would spill across the columns); notes_box draws a frame
+                            // round them, as the office's legends do for "GENERAL NOTES"
+                            double ny = y - rh * 0.8; var noteLines = Args.Strings(a, "notes");
+                            double top = ny + ts * 1.2;
+                            foreach (var line in noteLines)
+                            {
+                                bool h = line.StartsWith("## ");
+                                TextNote.Create(doc, view.Id, new XYZ(1.5 * mm, ny * mm, 0), h ? line.Substring(3) : line, (h ? bold : text).Id);
+                                ny -= ts * 2;
+                            }
+                            if (noteLines.Count > 0 && Args.Bool(a, "notes_box") == true)
+                            {
+                                double w = Math.Max(totalW, Args.Dbl(a, "notes_width_mm") ?? totalW), bot = ny - ts * 0.4;
+                                var bx = new[] { new XYZ(0, top, 0), new XYZ(w, top, 0), new XYZ(w, bot, 0), new XYZ(0, bot, 0) }.Select(p => p * mm).ToList();
+                                for (int k = 0; k < 4; k++) doc.Create.NewDetailCurve(view, Line.CreateBound(bx[k], bx[(k + 1) % 4]));
+                            }
                             doc.Regenerate();
 
                             var sheets = new FilteredElementCollector(doc).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().ToList();
@@ -752,6 +1036,9 @@ namespace BarrGazetas.RevitMcp
                                 }
                                 if (at == null && Args.Dbl(p, "x_mm") is double xm && Args.Dbl(p, "y_mm") is double ym) at = new XYZ(xm / Mm, ym / Mm, 0);
                                 if (at == null) { notes.Add($"{sheet.SheetNumber}: give x_mm/y_mm or in_place_of"); continue; }
+                                // already on this sheet: move it there instead of placing it twice
+                                var mine = sheet.GetAllViewports().Select(i => doc.GetElement(i) as Viewport).FirstOrDefault(v => v != null && v.ViewId == view.Id);
+                                if (mine != null) { mine.SetBoxCenter(at); placed.Add(new JsonObject { ["sheet"] = sheet.SheetNumber, ["viewport_id"] = mine.Id.Value, ["moved"] = true }); continue; }
                                 if (!Viewport.CanAddViewToSheet(doc, sheet.Id, view.Id)) { notes.Add($"{sheet.SheetNumber}: Revit will not put \"{name}\" there (a drafting view goes on one sheet only)"); continue; }
                                 var nvp = Viewport.Create(doc, sheet.Id, view.Id, at);
                                 doc.Regenerate();
@@ -762,6 +1049,16 @@ namespace BarrGazetas.RevitMcp
                                     nvp.SetBoxCenter(nvp.GetBoxCenter() + (at - new XYZ(bo.MinimumPoint.X, bo.MaximumPoint.Y, 0)));
                                 }
                                 placed.Add(new JsonObject { ["sheet"] = sheet.SheetNumber, ["viewport_id"] = nvp.Id.Value });
+                            }
+                            // legends sit without a viewport title on the office's sheets: give every viewport of this view a no-title type
+                            if (Args.Bool(a, "no_title") == true)
+                            {
+                                var vps = new FilteredElementCollector(doc).OfClass(typeof(Viewport)).Cast<Viewport>().Where(v => v.ViewId == view.Id).ToList();
+                                var noTitle = vps.SelectMany(v => v.GetValidTypes()).Distinct().Select(i => doc.GetElement(i) as ElementType)
+                                    .Where(t => t?.get_Parameter(BuiltInParameter.VIEWPORT_ATTR_SHOW_LABEL)?.AsInteger() == 0)
+                                    .OrderByDescending(t => Regex.IsMatch(t.Name, "no title|none", RegexOptions.IgnoreCase)).FirstOrDefault();
+                                if (noTitle == null) notes.Add("No viewport type without a title in the project: titles left on.");
+                                else foreach (var v in vps) v.ChangeTypeId(noTitle.Id);
                             }
                             if (dry) throw new DryRunDone();
                         });

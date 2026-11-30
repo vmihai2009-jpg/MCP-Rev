@@ -698,6 +698,10 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-11-30: hub 1.55.2, facade_glazing (whole facade, floor to floor) and office-style legends
+
+New tool `facade_glazing` in `ViewOutTools.cs` (see lesson 21); `text_table` gains swatch kinds, headings, boxed notes, no-title viewports and move-on-replace. Mount Row: Mount Row front recounted from Mihai's corrected regions 128.5 / 340.5 m2 = 37.7% (GF 29, 1F 34, 2F 33, 3F 33, 4F 38, 5F 61%); rear 116.3 / 335.8 m2 = 34.6% (GF 26, 1F 42, 2F 35, 3F 35, 4F 33, 5F 37%). Legends "Hea01 – Key" (plans), "Hea01 – Facade Key Mount Row/Rear" (elevations). Not saved.
+
 ### 2026-11-30: hub 1.53.1, view_out_zones per side and whole facade
 
 Walls are now the room's sides (segments facing the same way on one line), not Revit wall pieces; each elevation also gets a whole-facade total (all floors' office walls vs all their openings). Precedents read: BG Bonhill Street SK02, The Pinnacle (KJ Tait), Project Newton (Waterman: each floor must pass on its own). Mount Row: Mount Row front 128.1 / 206.2 m2 = 62.1%, rear 138.6 / 242.9 m2 = 57.1%; per floor front 58-60% (5F 81%), rear 62-64%; compliant 98.0%, LG 71.5%. Lesson 20. Not saved.
