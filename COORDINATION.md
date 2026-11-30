@@ -698,6 +698,12 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-11-30: hub 1.50.4, view_out_zones and text_table (BREEAM Hea 01 view out, not survey)
+
+New file `ViewOutTools.cs` (registered as `SurveyTools.ViewOut()`): `view_out_zones` (glazing % per external wall, 7 m zones, BS 8206-2 Table 1 depth check, greyed exclusions, tags, wall labels, 7 m dimensions, CSV) and `text_table` (table or key with swatches in a drafting or legend view, placed on sheets). `filled_region`'s room-outline fallbacks moved into `RoomOutline()` for reuse; `sheet_duplicate` gains `empty: true`. 1.50.0-1.50.3 were intermediate stagings; use 1.50.4. Lessons 16-17.
+
+Run on Mount Row (local copy of the live central, not saved, not synced), the seven "Hea01 – <Floor>" sheets: NIA 1,376.35 m², compliant 1,259.73 m² = 91.5% (80% target met, 95% not). LG 12.6% (basement, one 1.5 m lightwell wall glazed), GF 90.5%, 1F 99.2%, 2F 99.6%, 3F 99.9%, 4F 100%, 5F 99.2%. Key legend "Hea01 – Key" in place of "Departments" on all seven; summary sheet "Hea01-00" (empty copy of 02202) with the table. CSVs in the user's BREEAM folder. Depth table values are BS 8206-2 Table 1 as commonly quoted (20/25/30/35% for <=8/11/14/>14 m), to be confirmed against the assessor's copy.
+
 ### 2026-11-30: hub 1.49.7, sheet_duplicate and a sturdier filled_region (plan mark-up, not survey)
 
 `ViewMarkupTools.cs`: new tool `sheet_duplicate` (sheets with views and detailing, views always independent, renamed, sheet parameters set) and `filled_region` fallbacks for rooms whose boundary Revit refuses (polygon cleaning, mid-height cut of the room volume, touching holes dropped and reported). 1.49.1-1.49.6 were intermediate stagings while finding the cause; use 1.49.7. Lessons 14-15 in `docs/SHEET-LESSONS.md`.

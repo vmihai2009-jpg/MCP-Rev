@@ -81,6 +81,54 @@ namespace BarrGazetas.RevitMcp
             catch { return null; }
         }
 
+        // A room's outline as loops a filled region accepts, on the view's plane (null: not placed / not enclosed). Tries, in order:
+        // the finish boundary (straight rings polygon-cleaned, others gap-closed), every ring polygon-cleaned, and a mid-height cut of the
+        // room volume; holes Revit refuses are dropped and reported. Throws when nothing works.
+        internal static List<CurveLoop> RoomOutline(Document doc, Room room, ElementId typeId, View view, Func<XYZ, XYZ> Flat, List<string> notesOut, string what)
+        {
+            var segs = room.GetBoundarySegments(new SpatialElementBoundaryOptions { SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish });
+            if (segs == null || segs.Count == 0) return null;
+            var loops = new List<CurveLoop>();
+            foreach (var ring in segs)
+            {
+                // straight-sided rings go through the polygon cleaner: room separation lines leave zero-width spikes that draw as stray dashes
+                var curves = ring.Select(s => s.GetCurve()).ToList();
+                var cl = curves.All(c => c is Line) ? PolyLoop(curves, Flat, 5 / Mm) : RingLoop(curves, Flat, doc.Application.ShortCurveTolerance);
+                if (cl != null) loops.Add(cl);
+            }
+            // a hole touching the outer ring (or another hole) makes Revit refuse the whole set: keep the outer ring and only the holes it accepts
+            loops = AcceptedLoops(doc, typeId, view.Id, loops, out int dropped);
+            if (loops.Count == 0)
+            {
+                // tiny or doubled-back segments: the same rings as clean polygons (points within 5 mm merged, spikes removed)
+                var polys = segs.Select(r => PolyLoop(r.Select(s => s.GetCurve()), Flat, 5 / Mm)).Where(l => l != null).ToList();
+                loops = AcceptedLoops(doc, typeId, view.Id, polys, out dropped);
+                if (loops.Count > 0) notesOut?.Add($"{what}: outline cleaned to a polygon (its boundary has tiny or doubled-back segments).");
+            }
+            if (loops.Count == 0)
+            {
+                // boundary segments that double back on themselves never make a valid loop, and the bottom face of the volume can be stepped:
+                // cut the room volume at mid-height and take the cut face, as element_geometry does
+                var fromSolid = new List<CurveLoop>();
+                foreach (var sol in (room.get_Geometry(new Options()) ?? Enumerable.Empty<GeometryObject>()).OfType<Solid>().Where(s => s.Volume > 1e-6))
+                {
+                    var bb = sol.GetBoundingBox();
+                    var mid = bb.Transform.OfPoint((bb.Min + bb.Max) / 2);
+                    Solid part;
+                    try { part = BooleanOperationsUtils.CutWithHalfSpace(sol, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, mid)); } catch { continue; }
+                    if (part == null) continue;
+                    foreach (var pf in part.Faces.OfType<PlanarFace>().Where(f => f.FaceNormal.DotProduct(XYZ.BasisZ) < -0.999 && Math.Abs(f.Origin.Z - mid.Z) < 1e-4))
+                        foreach (var l in pf.GetEdgesAsCurveLoops())
+                            if (PolyLoop(l, Flat, 5 / Mm) is CurveLoop pl) fromSolid.Add(pl);
+                }
+                loops = AcceptedLoops(doc, typeId, view.Id, fromSolid, out dropped);
+                if (loops.Count > 0) notesOut?.Add($"{what}: outline taken from a cut through the room's volume (its boundary segments double back).");
+            }
+            if (loops.Count == 0) throw new InvalidOperationException("its boundary does not form a closed loop Revit accepts (" + _lastLoopError + ")");
+            if (dropped > 0) notesOut?.Add($"{what}: {dropped} inner loop(s) (columns, shafts) touched the outline and were left out.");
+            return loops;
+        }
+
         // Keep the first (outer) loop and every other loop Revit still accepts beside it, trying in a rolled-back sub-transaction.
         [ThreadStatic] private static string _lastLoopError;
         private static List<CurveLoop> AcceptedLoops(Document doc, ElementId typeId, ElementId viewId, List<CurveLoop> loops, out int dropped)
@@ -145,9 +193,11 @@ namespace BarrGazetas.RevitMcp
                                 string from = Args.Str(ask, "from");
                                 var src = all.FirstOrDefault(s => s.SheetNumber.Equals(from ?? "", cmp));
                                 if (src == null) { fails.Add($"{from}: no such sheet"); continue; }
-                                if (!src.CanBeDuplicated(SheetDuplicateOption.DuplicateSheetWithViewsAndDetailing)) { fails.Add($"{from}: Revit cannot duplicate it with views and detailing"); continue; }
+                                // empty: true = the title block and sheet only (a key or summary sheet)
+                                var option = Args.Bool(ask, "empty") == true ? SheetDuplicateOption.DuplicateEmptySheet : SheetDuplicateOption.DuplicateSheetWithViewsAndDetailing;
+                                if (!src.CanBeDuplicated(option)) { fails.Add($"{from}: Revit cannot duplicate it that way ({option})"); continue; }
                                 var srcViews = new HashSet<ElementId>(src.GetAllPlacedViews());
-                                var sheet = (ViewSheet)doc.GetElement(src.Duplicate(SheetDuplicateOption.DuplicateSheetWithViewsAndDetailing));
+                                var sheet = (ViewSheet)doc.GetElement(src.Duplicate(option));
                                 if (Args.Str(ask, "number") is string num) sheet.SheetNumber = num;
                                 if (Args.Str(ask, "name") is string nm) sheet.Name = nm;
                                 foreach (var (name, value) in sets)
@@ -290,49 +340,10 @@ namespace BarrGazetas.RevitMcp
                             {
                                 if (!(doc.GetElement(new ElementId(rid)) is Room room)) { skipped.Add($"{rid}: not a room"); continue; }
                                 string what = $"room {room.Number} {room.Name}";
-                                var segs = room.GetBoundarySegments(opts);
-                                if (segs == null || segs.Count == 0) { skipped.Add($"{what}: not placed or not enclosed"); continue; }
                                 try
                                 {
-                                    var loops = new List<CurveLoop>();
-                                    foreach (var ring in segs)
-                                    {
-                                        // straight-sided rings go through the polygon cleaner: room separation lines leave zero-width spikes that draw as stray dashes
-                                        var curves = ring.Select(s => s.GetCurve()).ToList();
-                                        var cl = curves.All(c => c is Line) ? PolyLoop(curves, Flat, 5 / Mm) : RingLoop(curves, Flat, doc.Application.ShortCurveTolerance);
-                                        if (cl != null) loops.Add(cl);
-                                    }
-                                    // a hole touching the outer ring (or another hole) makes Revit refuse the whole set: keep the outer ring and only the holes it accepts
-                                    loops = AcceptedLoops(doc, frt.Id, view.Id, loops, out int dropped);
-                                    if (loops.Count == 0)
-                                    {
-                                        // tiny or doubled-back segments: the same rings as clean polygons (points within 5 mm merged, spikes removed)
-                                        var polys = segs.Select(r => PolyLoop(r.Select(s => s.GetCurve()), Flat, 5 / Mm)).Where(l => l != null).ToList();
-                                        loops = AcceptedLoops(doc, frt.Id, view.Id, polys, out dropped);
-                                        if (loops.Count > 0) notesOut.Add($"{what}: outline cleaned to a polygon (its boundary has tiny or doubled-back segments).");
-                                    }
-                                    if (loops.Count == 0)
-                                    {
-                                        // boundary segments that double back on themselves (separation lines, zero-width spikes) never make a valid loop:
-                                        // take the outline from the room's own solid instead, its bottom face, which Revit has already cleaned
-                                        // (its bottom face can be stepped): cut the volume at mid-height and take the cut face, as element_geometry does
-                                        var fromSolid = new List<CurveLoop>();
-                                        foreach (var sol in (room.get_Geometry(new Options()) ?? Enumerable.Empty<GeometryObject>()).OfType<Solid>().Where(s => s.Volume > 1e-6))
-                                        {
-                                            var bb = sol.GetBoundingBox();
-                                            var mid = bb.Transform.OfPoint((bb.Min + bb.Max) / 2);
-                                            Solid part;
-                                            try { part = BooleanOperationsUtils.CutWithHalfSpace(sol, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, mid)); } catch { continue; }
-                                            if (part == null) continue;
-                                            foreach (var pf in part.Faces.OfType<PlanarFace>().Where(f => f.FaceNormal.DotProduct(XYZ.BasisZ) < -0.999 && Math.Abs(f.Origin.Z - mid.Z) < 1e-4))
-                                                foreach (var l in pf.GetEdgesAsCurveLoops())
-                                                    if (PolyLoop(l, Flat, 5 / Mm) is CurveLoop pl) fromSolid.Add(pl);
-                                        }
-                                        loops = AcceptedLoops(doc, frt.Id, view.Id, fromSolid, out dropped);
-                                        if (loops.Count > 0) notesOut.Add($"{what}: outline taken from a cut through the room's volume (its boundary segments double back).");
-                                    }
-                                    if (loops.Count == 0) throw new InvalidOperationException("its boundary does not form a closed loop Revit accepts (" + _lastLoopError + ")");
-                                    if (dropped > 0) notesOut.Add($"{what}: {dropped} inner loop(s) (columns, shafts) touched the outline and were left out.");
+                                    var loops = RoomOutline(doc, room, frt.Id, view, Flat, notesOut, what);
+                                    if (loops == null) { skipped.Add($"{what}: not placed or not enclosed"); continue; }
                                     if (Math.Abs(offset) > 1e-9)
                                     {
                                         // outer ring inward, holes outward. CreateViaOffset fails on rings with short jogs (Revit: "internal error"),
