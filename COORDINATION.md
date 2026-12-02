@@ -698,6 +698,13 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-02: Photoshop lessons (separate from Revit), docs only
+
+New folder `photoshop/` with `PHOTOSHOP-LESSONS.md`: how Claude drives Photoshop over COM for presentation images
+(option-set layer groups, the export/measure/patch/paste pipeline, Action Manager calls, checks), methods that worked
+(frames, equal panes, brick seamless to frames, head shadows, angled courses, reveal tone) and the mistakes with
+their rules. It is deliberately kept out of `docs/` so it is not mixed with the Revit lessons. No code, no version bump.
+
 ### 2026-11-30: hub 1.57.14, view_out_zones zones from glazed walls only; regions keep arcs
 
 `view_out_zones` (ViewOutTools.cs): facade % only for sides on the facade (within setback) or with own glass; zones/dimensions only from walls with own glass (`zones_from_glazed_only`); zone regions keep true arcs with a polygon fallback (lessons 27-28). Mount Row: GF 50.0% (was 64.1%: a party-wall nib and a blank return threw zones), LG 71.5%, 1F-5F 100%; total 1,211.8 / 1,376.4 m2 = 88.0%. Summary B00000 and "Hea01 – Key" updated. Not saved.
