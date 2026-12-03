@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-03: hub 1.59.13, split_wall splits like Split Element (no rebuilding)
+- BuildTools.cs SplitWall rewritten: Revit copies the wall with its inserts; the original keeps the part with more inserts (`keep`: start/end/auto), the other part keeps Revit's copies (marks restored, tags re-made, `renumbered` lists old -> new ids). The 1.59.12 refusal/rebuild_others is gone. Unjoin the wall from piers first (circular references). Used on Mount Row L02/L01 to copy the L03 corner bay; every insert checked in place. Sheet lesson 41.
+
 ### 2026-12-03: hub 1.59.12, split_wall refuses to rebuild hosted generic models
 - BuildTools.cs split_wall: inserts past the split are rebuilt (new ids). Wall-hosted generic models came back on the wrong face on Mount Row L02 (GRC bands/panels), so the tool now refuses when any fall past the split unless `rebuild_others: true`. Description says so; prefer Revit's Split Element on live models. Sheet lessons 38-39.
 

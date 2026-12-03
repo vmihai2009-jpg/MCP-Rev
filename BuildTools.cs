@@ -326,25 +326,27 @@ namespace BarrGazetas.RevitMcp
             {
                 Name = "split_wall",
                 Write = true,
-                Description = "Split a straight wall in two at a point (projected onto it). The original wall keeps the start part and its inserts as they are; windows, doors and openings past the split are REBUILT on the new part (new ids: tags on them are lost; mark, sill, size, flips and phase are copied). " +
-                              "Refuses when wall-hosted generic models (GRC bands, panels) fall past the split: they come back on the wrong face (rebuild_others: true to force). On a live model prefer Revit's own Split Element, which keeps every insert. " +
-                              "Then give each part its own line or type (set_wall_line, change_type), e.g. where a façade steps in or changes thickness. One undo step.",
+                Description = "Split a straight wall in two at a point (projected onto it), like Revit's Split Element. Revit copies the wall with its inserts (windows, doors, openings, wall-hosted GRC/generic models: right face, every parameter); " +
+                              "the original wall keeps one part (keep: start | end | auto = the part with more inserts) and its inserts keep their ids; the inserts on the other part are Revit's copies (new ids, listed in renumbered, marks restored, tags re-made on them). " +
+                              "Pass phase (the walls' phase name, e.g. \"New Construction\") so the copies keep their phase. Then give each part its own line or type (set_wall_line, change_type). One undo step.",
                 InputSchema = McpServer.Obj(("wall_id", "integer", "The wall", true), ("x", "number", "Split point, model mm", true), ("y", "number", "", true),
                     ("gap_mm", "number", "Leave a gap this wide between the parts (default 0)", false),
-                    ("rebuild_others", "boolean", "Also rebuild hosted generic models past the split (they may land on the wrong face; default false)", false)),
+                    ("keep", "string", "Which part stays the original wall: start, end or auto (default: the part with more inserts)", false),
+                    ("phase", "string", "Name the phase so the copies are not moved to the survey phase (they keep their own)", false)),
                 Run = (app, a) =>
                 {
                     var doc = Writable(app);
                     var wall = GetWall(doc, a, "wall_id");
-                    RebuildOthers = Bool(a, "rebuild_others") ?? false;
+                    SplitKeep = (Str(a, "keep") ?? "auto").ToLowerInvariant();
+                    LastSplit = null;
                     long newId = 0;
                     var notes = Tx.Run(doc, "MCP: split wall", () => newId = SplitWall(doc, wall, Dbl(a, "x") ?? 0, Dbl(a, "y") ?? 0, Dbl(a, "gap_mm") ?? 0));
                     var w2 = doc.GetElement(new ElementId(newId)) as Wall;
                     return new
                     {
-                        first = new { wall_id = wall.Id.Value, line = Line2(wall), inserts = Hosted(doc, wall).Select(i => i.Id.Value).ToList() },
-                        second = new { wall_id = newId, line = Line2(w2), inserts = Hosted(doc, w2).Select(i => i.Id.Value).ToList() },
-                        revit = notes, undo = "One undo step in Revit.",
+                        original = new { wall_id = wall.Id.Value, line = Line2(wall), inserts = Hosted(doc, wall).Select(i => i.Id.Value).ToList() },
+                        copy = new { wall_id = newId, line = Line2(w2), inserts = Hosted(doc, w2).Select(i => i.Id.Value).ToList() },
+                        split = LastSplit, revit = notes, undo = "One undo step in Revit.",
                     };
                 }
             };
@@ -962,7 +964,7 @@ namespace BarrGazetas.RevitMcp
             return new { id = wall.Id.Value, type = wt.Name, thicknessMm = R(wall.Width) };
         }
 
-        [ThreadStatic] private static bool RebuildOthers;
+        [ThreadStatic] private static string SplitKeep;
 
         private static long SplitWall(Document doc, Wall wall, double xMm, double yMm, double gapMm)
         {
@@ -983,64 +985,71 @@ namespace BarrGazetas.RevitMcp
                 var bb = e.get_BoundingBox(null);
                 return bb == null ? 0 : ((bb.Min + bb.Max) / 2 - p0).DotProduct(dir);
             }
-            var moving = inserts.Where(e => Along(e) > t).ToList();
-            // 1.59.12: the inserts past the split are rebuilt (new ids: tags on them are lost). Wall-hosted generic models
-            // (GRC bands, panels) come back on the wrong face, so they are refused unless asked for.
-            var others = moving.Where(e => e is FamilyInstance f && f.Category != null
-                && f.Category.Id.Value != (long)BuiltInCategory.OST_Windows && f.Category.Id.Value != (long)BuiltInCategory.OST_Doors).ToList();
-            if (others.Count > 0 && !RebuildOthers)
-                throw new InvalidOperationException($"Not split: {others.Count} hosted element(s) other than windows/doors fall past the split ({string.Join(", ", others.Take(8).Select(e => e.Id.Value))}) and would be rebuilt on the wrong face. Split at the other end so they stay on the original wall, split in Revit (Modify > Split Element keeps every insert), or pass rebuild_others: true and check them after.");
-
-            // The second part: a copy of the wall. Whatever Revit copied with it is removed; the inserts past the split are rebuilt on it.
-            var copyId = ElementTransformUtils.CopyElement(doc, wall.Id, XYZ.Zero).First();
+            var startPart = inserts.Where(e => Along(e) <= t).ToList();
+            var endPart = inserts.Where(e => Along(e) > t).ToList();
+            // 1.59.13: no rebuilding. Revit copies the wall WITH its inserts (each on the right face, every parameter kept);
+            // the original keeps one part with its inserts' ids, the copy the other with Revit's copies; tags move to the copies.
+            bool origStart = SplitKeep == "start" || (SplitKeep != "end" && startPart.Count >= endPart.Count);
+            var copyId = ElementTransformUtils.CopyElement(doc, wall.Id, XYZ.Zero).Select(id => doc.GetElement(id)).OfType<Wall>().First(w => w.Id != wall.Id).Id;
             var copy = (Wall)doc.GetElement(copyId);
-            var copied = Hosted(doc, copy).Select(e => e.Id).ToList();
-            if (copied.Count > 0) doc.Delete(copied);
-
-            var rebuilt = new List<(Element old, Action<Wall> make)>();
-            foreach (var e in moving)
+            doc.Regenerate();
+            XYZ Key(Element e)
             {
-                if (e is FamilyInstance fi && fi.Location is LocationPoint lp)
-                {
-                    var sym = fi.Symbol; var lvl = doc.GetElement(fi.LevelId) as Level ?? doc.GetElement(wall.LevelId) as Level;
-                    double sill = fi.get_Parameter(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM)?.AsDouble() ?? 0;
-                    bool ff = fi.FacingFlipped, hf = fi.HandFlipped;
-                    var (w, h) = InsertSize(doc, fi);
-                    string mark = fi.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString();
-                    string com = fi.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString();
-                    var phase = fi.get_Parameter(BuiltInParameter.PHASE_CREATED)?.AsElementId();
-                    var pt = lp.Point;
-                    rebuilt.Add((e, host =>
-                    {
-                        var n = doc.Create.NewFamilyInstance(pt, sym, host, lvl, StructuralType.NonStructural);
-                        n.get_Parameter(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM)?.Set(sill);
-                        SetInstanceSize(n, w, h);
-                        if (n.FacingFlipped != ff && n.CanFlipFacing) n.flipFacing();
-                        if (n.HandFlipped != hf && n.CanFlipHand) n.flipHand();
-                        if (mark != null) n.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.Set(mark);
-                        if (com != null) n.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(com);
-                        if (phase != null && phase != ElementId.InvalidElementId) n.get_Parameter(BuiltInParameter.PHASE_CREATED)?.Set(phase);
-                    }));
-                }
-                else if (e is Opening op && op.IsRectBoundary && op.BoundaryRect?.Count == 2)
-                {
-                    var a0 = op.BoundaryRect[0]; var a1 = op.BoundaryRect[1];
-                    rebuilt.Add((e, host => doc.Create.NewOpening(host, a0, a1)));
-                }
+                if (e.Location is LocationPoint lp) return lp.Point;
+                if (e is Opening op && op.BoundaryRect?.Count == 2) return (op.BoundaryRect[0] + op.BoundaryRect[1]) / 2;
+                var bb = e.get_BoundingBox(null);
+                return bb == null ? XYZ.Zero : (bb.Min + bb.Max) / 2;
             }
-            if (moving.Count > 0) doc.Delete(moving.Select(e => e.Id).ToList());
+            var copies = Hosted(doc, copy);
+            var twin = new Dictionary<ElementId, Element>();
+            var used = new HashSet<ElementId>();
+            foreach (var o in inserts)
+            {
+                var c = copies.FirstOrDefault(x => !used.Contains(x.Id) && x.GetTypeId() == o.GetTypeId() && x.Category?.Id == o.Category?.Id && x.GetType() == o.GetType() && Key(x).DistanceTo(Key(o)) < 0.005);
+                if (c != null) { twin[o.Id] = c; used.Add(c.Id); }
+            }
+            var replaced = origStart ? endPart : startPart;   // originals that go to the copy's part
+            var renumbered = new List<object>();
+            int tagsMoved = 0;
+            var problems = new List<string>();
+            var tags = new FilteredElementCollector(doc).OfClass(typeof(IndependentTag)).Cast<IndependentTag>().ToList();
+            var marks = new List<(Element now, string mark)>();
+            foreach (var o in replaced)
+            {
+                if (!twin.TryGetValue(o.Id, out var c)) { problems.Add($"{o.Id.Value} ({o.Name}): no copy found, it goes with the part it was on"); continue; }
+                foreach (var tg in tags.Where(tg => tg.GetTaggedLocalElementIds().Contains(o.Id)))
+                {
+                    try
+                    {
+                        IndependentTag.Create(doc, tg.GetTypeId(), tg.OwnerViewId, new Autodesk.Revit.DB.Reference(c), tg.HasLeader, tg.TagOrientation, tg.TagHeadPosition);
+                        tagsMoved++;
+                    }
+                    catch (Exception ex) { problems.Add($"tag {tg.Id.Value} on {o.Id.Value} in view {tg.OwnerViewId.Value}: not moved ({ex.Message})"); }
+                }
+                marks.Add((c, o.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString()));
+                renumbered.Add(new { was = o.Id.Value, now = c.Id.Value, name = o.Name });
+            }
+            // originals that moved to the copy go; every copy except those twins goes
+            var keepCopies = new HashSet<ElementId>(replaced.Where(o => twin.ContainsKey(o.Id)).Select(o => twin[o.Id].Id));
+            var drop = replaced.Where(o => twin.ContainsKey(o.Id)).Select(o => o.Id).ToList();
+            drop.AddRange(copies.Where(c => !keepCopies.Contains(c.Id)).Select(c => c.Id));
+            if (drop.Count > 0) doc.Delete(drop);
+            foreach (var (now, mark) in marks) if (mark != null && now.IsValidObject) now.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.Set(mark);
 
             // Stop the new ends joining each other, then cut the lines.
-            WallUtils.DisallowWallJoinAtEnd(wall, 1);
-            WallUtils.DisallowWallJoinAtEnd(copy, 0);
-            lc.Curve = Line.CreateBound(p0, p0 + dir * (t - gap));
-            ((LocationCurve)copy.Location).Curve = Line.CreateBound(p0 + dir * (t + gap), p1);
+            var startWall = origStart ? wall : copy; var endWall = origStart ? copy : wall;
+            WallUtils.DisallowWallJoinAtEnd(startWall, 1);
+            WallUtils.DisallowWallJoinAtEnd(endWall, 0);
+            ((LocationCurve)startWall.Location).Curve = Line.CreateBound(p0, p0 + dir * (t - gap));
+            ((LocationCurve)endWall.Location).Curve = Line.CreateBound(p0 + dir * (t + gap), p1);
             doc.Regenerate();
-            foreach (var (_, make) in rebuilt) make(copy);
-            WallUtils.AllowWallJoinAtEnd(wall, 1);
-            WallUtils.AllowWallJoinAtEnd(copy, 0);
+            WallUtils.AllowWallJoinAtEnd(startWall, 1);
+            WallUtils.AllowWallJoinAtEnd(endWall, 0);
+            LastSplit = new { originalIs = origStart ? "start part" : "end part", renumbered, tagsMoved, problems };
             return copyId.Value;
         }
+
+        [ThreadStatic] internal static object LastSplit;
 
         /// <summary>
         /// Everything hosted in a wall: what FindInserts gives (inserts that cut, openings) and family instances whose
