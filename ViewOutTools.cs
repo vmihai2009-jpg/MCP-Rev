@@ -654,7 +654,8 @@ namespace BarrGazetas.RevitMcp
                     ("draw", S("boolean", "Draw zones, grey areas, tags, labels and dimensions (default true)"), false),
                     ("grey_others", S("boolean", "Grey the other rooms on the level (default true)"), false),
                     ("dimensions", S("integer", "7 m dimensions per floor (default 2)"), false),
-                    ("zones_from_glazed_only", S("boolean", "Only walls with glass of their own throw a 7 m / Table 1 zone; blank returns keep their facade % on the label only (default true, as BG precedents)"), false),
+                    ("verify_grid_mm", S("number", "Independent check: sample the room on this grid (e.g. 200), class each point by its distance to the glazed walls and compare with the drawn zones; reports mismatches (default 0 = off)"), false),
+                    ("zones_from_glazed_only",S("boolean", "Only walls with glass of their own throw a 7 m / Table 1 zone; blank returns keep their facade % on the label only (default true, as BG precedents)"), false),
                     ("text_size_mm", S("number", "Tag text size on paper (default 2.5)"), false),
                     ("csv_folder", S("string", "Write walls.csv, zones.csv and depth-check.csv here"), false),
                     ("elevation_views", Arr("integer", "Elevation views to mark: each external wall facing the view gets a dashed band floor to clear height, labelled floor, wall, glazing %"), false),
@@ -670,6 +671,7 @@ namespace BarrGazetas.RevitMcp
                     var facadeArgs = (a?["facades"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
                     double textMm = Args.Dbl(a, "text_size_mm") ?? 2.5;
                     bool glassOnly = Args.Bool(a, "zones_from_glazed_only") ?? true;
+                    double verifyGrid = Args.Dbl(a, "verify_grid_mm") ?? 0;
                     var table = (a?["depth_table"] as JsonArray)?.OfType<JsonArray>().Select(r => (depth: (double)r[0], pct: (double)r[1])).OrderBy(r => r.depth).ToList();
                     if (table == null || table.Count == 0) table = new List<(double, double)> { (8, 20), (11, 25), (14, 30), (999, 35) };
                     double Required(double depthM) => table.FirstOrDefault(r => depthM <= r.depth + 1e-9).pct is double p && p > 0 ? p : table.Last().pct;
@@ -928,6 +930,90 @@ namespace BarrGazetas.RevitMcp
                                 double nia = room.Area * ft2, ok = aG + aT, pctOk = nia > 0 ? 100 * Math.Min(ok, nia) / nia : 0;
                                 totNia += nia; totOk += Math.Min(ok, nia);
 
+                                // 4b. independent check (verify_grid_mm): sample the room on a grid with Revit's own room test, class each point by its
+                                // plain distance to the generating wall lines (green <= 7 m, T1.0 <= that wall's room depth), and compare with the
+                                // drawn pieces (point in polygon) and with the boolean areas. Points within two grid steps of a 7 m / depth line or
+                                // of a piece edge are left out of the mismatch count (they sit on a boundary). Mihai: "very important, no error".
+                                JsonObject verifyJson = null;
+                                if (verifyGrid > 0)
+                                {
+                                    (XYZ A, XYZ B) Line2(dynamic w)
+                                    {
+                                        var s = ext[(int)w.longest];
+                                        var pts = ((List<int>)w.idx).SelectMany(i => new[] { ext[i].a, ext[i].b }).ToList();
+                                        double u0 = pts.Min(p => (p - s.a).DotProduct(s.dir)), u1 = pts.Max(p => (p - s.a).DotProduct(s.dir));
+                                        double o0 = Math.Min(0, pts.Min(p => (p - s.a).DotProduct(s.inward)));
+                                        return (s.a + s.dir * u0 + s.inward * o0, s.a + s.dir * u1 + s.inward * o0);
+                                    }
+                                    double SegDist(XYZ p, XYZ a, XYZ b)
+                                    {
+                                        double ax = b.X - a.X, ay = b.Y - a.Y, l2 = ax * ax + ay * ay;
+                                        double t = l2 < 1e-12 ? 0 : Math.Max(0, Math.Min(1, ((p.X - a.X) * ax + (p.Y - a.Y) * ay) / l2));
+                                        double dx = p.X - (a.X + t * ax), dy = p.Y - (a.Y + t * ay); return Math.Sqrt(dx * dx + dy * dy);
+                                    }
+                                    bool InRing(List<XYZ> r, double x, double y)
+                                    {
+                                        bool c = false;
+                                        for (int i = 0, j = r.Count - 1; i < r.Count; j = i++)
+                                            if ((r[i].Y > y) != (r[j].Y > y) && x < (r[j].X - r[i].X) * (y - r[i].Y) / (r[j].Y - r[i].Y) + r[i].X) c = !c;
+                                        return c;
+                                    }
+                                    double RingEdgeDist(List<XYZ> r, XYZ p) { double m = double.MaxValue; for (int i = 0, j = r.Count - 1; i < r.Count; j = i++) m = Math.Min(m, SegDist(p, r[j], r[i])); return m; }
+                                    bool InPieces(List<(List<CurveLoop> loops, double area, List<List<XYZ>> rings)> ps, XYZ p, out double edge)
+                                    {
+                                        edge = double.MaxValue; bool inside = false;
+                                        foreach (var pc in ps)
+                                        {
+                                            foreach (var r in pc.rings) edge = Math.Min(edge, RingEdgeDist(r, p));
+                                            // even-odd over all loops, as a filled region draws them: one face can hold two separate outer loops
+                                            // (1F green = Mount Row band + rear band in one face), so "first loop outer, rest holes" is wrong
+                                            if (pc.rings.Count(r => InRing(r, p.X, p.Y)) % 2 == 1) inside = true;
+                                        }
+                                        return inside;
+                                    }
+                                    var gens = walls.Where(w => Gen(w)).Select(w => (seg: Line2(w), name: (string)w.name)).ToList();
+                                    var t1g = walls.Where(w => Gen(w) && w.pct >= w.req).Select(w => (seg: Line2(w), r: (double)w.depth + 200 / Mm)).ToList();
+                                    double step = verifyGrid / Mm, tol = 2 * step, zs = zt;
+                                    int nIn = 0, nG = 0, nT = 0, nR = 0, bad = 0, skipped2 = 0, gap = 0; double worst = 0; var badPts = new JsonArray();
+                                    for (double x = rbb.Min.X + step / 2; x < rbb.Max.X; x += step)
+                                        for (double y = rbb.Min.Y + step / 2; y < rbb.Max.Y; y += step)
+                                        {
+                                            var p = new XYZ(x, y, zs);
+                                            if (!room.IsPointInRoom(p)) continue;
+                                            nIn++;
+                                            double dG = gens.Count == 0 ? double.MaxValue : gens.Min(g => SegDist(p, g.seg.A, g.seg.B));
+                                            double mT = t1g.Count == 0 ? double.MinValue : t1g.Max(g => g.r - SegDist(p, g.seg.A, g.seg.B));
+                                            char want = dG <= D ? 'G' : mT >= 0 ? 'T' : 'R';
+                                            if (want == 'G') nG++; else if (want == 'T') nT++; else nR++;
+                                            var fp = Flat(p);
+                                            bool inG = InPieces(pGreen, fp, out double eG), inT = InPieces(pT1, fp, out double eT), inR = InPieces(pRed, fp, out double eR);
+                                            char got = inG ? 'G' : inT ? 'T' : inR ? 'R' : '-';
+                                            double margin = Math.Min(Math.Abs(dG - D), t1g.Count == 0 ? double.MaxValue : Math.Abs(mT));
+                                            double edgeMin = Math.Min(eG, Math.Min(eT, eR));
+                                            if (got == want) continue;
+                                            if (margin < tol || edgeMin < tol) { skipped2++; continue; }
+                                            if (got == '-') gap++;
+                                            bad++; worst = Math.Max(worst, Math.Min(margin, edgeMin));
+                                            if (badPts.Count < 10) badPts.Add(new JsonObject { ["x_mm"] = Math.Round(x * Mm), ["y_mm"] = Math.Round(y * Mm), ["want"] = want.ToString(), ["drawn"] = got.ToString(), ["dist_to_glazed_wall_m"] = Math.Round(dG * Mm / 1000, 2) });
+                                        }
+                                    double cell = step * step * ft2;
+                                    verifyJson = new JsonObject
+                                    {
+                                        ["grid_mm"] = verifyGrid, ["points_in_room"] = nIn,
+                                        ["sampled_within_7m_m2"] = Math.Round(nG * cell, 1), ["sampled_table_1_m2"] = Math.Round(nT * cell, 1), ["sampled_fail_m2"] = Math.Round(nR * cell, 1),
+                                        ["drawn_within_7m_m2"] = Math.Round(aG, 1), ["drawn_table_1_m2"] = Math.Round(aT, 1), ["drawn_fail_m2"] = Math.Round(aR, 1),
+                                        ["mismatched_points"] = bad, ["of_which_not_drawn"] = gap, ["boundary_points_skipped"] = skipped2,
+                                        ["worst_mismatch_depth_mm"] = Math.Round(worst * Mm), ["mismatch_examples"] = badPts,
+                                        ["generating_walls"] = new JsonArray(gens.Select(g => (JsonNode)g.name).ToArray()),
+                                        ["pieces"] = new JsonArray(new[] { ("G", pGreen), ("T", pT1), ("R", pRed) }.SelectMany(t => t.Item2.Select(pc => (JsonNode)new JsonObject
+                                        {
+                                            ["kind"] = t.Item1, ["area_m2"] = Math.Round(pc.area * ft2, 1), ["rings"] = pc.rings.Count,
+                                            ["ring_points"] = new JsonArray(pc.rings.Select(r => (JsonNode)r.Count).ToArray()),
+                                            ["ring_areas_m2"] = new JsonArray(pc.rings.Select(r => { double s2 = 0; for (int i = 0, j = r.Count - 1; i < r.Count; j = i++) s2 += r[j].X * r[i].Y - r[i].X * r[j].Y; return (JsonNode)Math.Round(Math.Abs(s2) / 2 * ft2, 1); }).ToArray()),
+                                        })).ToArray())
+                                    };
+                                }
+
                                 // 5. drawing
                                 int drawn = 0, greyed = 0;
                                 if (draw)
@@ -1052,7 +1138,7 @@ namespace BarrGazetas.RevitMcp
                                     ["floor"] = floor, ["room"] = $"{room.Number} {room.Name}", ["view"] = view.Name, ["nia_m2"] = Math.Round(nia, 2),
                                     ["within_7m_m2"] = Math.Round(aG, 2), ["table_1_m2"] = Math.Round(aT, 2), ["fail_m2"] = Math.Round(aR, 2),
                                     ["compliant_m2"] = Math.Round(ok, 2), ["compliant_pct"] = Math.Round(pctOk, 1), ["external_walls"] = wallsJson,
-                                    ["regions_drawn"] = drawn, ["rooms_greyed"] = greyed,
+                                    ["regions_drawn"] = drawn, ["rooms_greyed"] = greyed, ["verify"] = verifyJson,
                                 });
                             }
                             // whole-facade totals, written above each elevation's highest band

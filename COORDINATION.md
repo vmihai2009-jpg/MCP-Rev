@@ -718,9 +718,12 @@ New folder `photoshop/` with `PHOTOSHOP-LESSONS.md`: how Claude drives Photoshop
 (frames, equal panes, brick seamless to frames, head shadows, angled courses, reveal tone) and the mistakes with
 their rules. It is deliberately kept out of `docs/` so it is not mixed with the Revit lessons. No code, no version bump.
 
+### 2026-12-03: hub 1.58.14, view_out_zones independent grid check
+
+`view_out_zones` (ViewOutTools.cs): `verify_grid_mm` samples the room (Revit IsPointInRoom), classes each point by distance to the glazed wall lines and compares with the drawn pieces and areas (lesson 31). Mount Row Hea01: 0 mismatches on all 7 floors at 150 mm, areas within 1 m2. Rear 4F glazing recounted from Mihai's edited regions: 36.1% (rear whole 35.2%); key, B00000 and plans updated. Not saved.
 ### 2026-11-30: hub 1.57.14, view_out_zones zones from glazed walls only; regions keep arcs
 
-`view_out_zones` (ViewOutTools.cs): facade % only for sides on the facade (within setback) or with own glass; zones/dimensions only from walls with own glass (`zones_from_glazed_only`); zone regions keep true arcs with a polygon fallback (lessons 27-28). Mount Row: GF 50.0% (was 64.1%: a party-wall nib and a blank return threw zones), LG 71.5%, 1F-5F 100%; total 1,211.8 / 1,376.4 m2 = 88.0%. Summary B00000 and "Hea01 – Key" updated. Not saved.
+`view_out_zones` (ViewOutTools.cs): facade % only for sides on the facade (within setback) or with own glass; zones/dimensions only from walls with own glass (`zones_from_glazed_only`); zone regions keep true arcs with a polygon fallback (lessons 29-30, renumbered from 27-28: bay_study took 27). Mount Row: GF 50.0% (was 64.1%: a party-wall nib and a blank return threw zones), LG 71.5%, 1F-5F 100%; total 1,211.8 / 1,376.4 m2 = 88.0%. Summary B00000 and "Hea01 – Key" updated. Not saved.
 ### 2026-11-30: hub 1.57.9, filled_region straightens column steps; view_out_zones labels stay in the crop
 
 `filled_region` (ViewMarkupTools.cs): `min_hole_m2`, jog/corner-step/corner-column/slot straightening with a 5 mm straight-through test, `show_points` (lessons 24-25). `view_out_zones` (ViewOutTools.cs): a wall label whose outside spot is cropped goes just inside the room (lesson 26). Mount Row: NIA outlines redrawn on all seven Hea01 plans, GF zones redrawn (numbers unchanged: GF 64.1%, total 90.8%). Not saved.
