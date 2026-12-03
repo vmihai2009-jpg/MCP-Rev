@@ -698,6 +698,19 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-03: hub 1.58.11, bay_study (typical facade bay on a sketch sheet)
+
+New tool `bay_study` in `BayStudyTools.cs` (sheet lesson 27): for one window, an elevation callout and a plan callout cut
+through the window at each scale asked, on a new sheet (title block like `like_sheet`, `sheet_parameters`), plan turned so
+the facade runs across under the elevation with the outside down, scale bar ("BG_Anno_Scale Bar", `scale` set) beside the
+plan title, dimensions (plan: build-up at the pier, total wall depth, opening; elevation: floor to floor, opening width) and
+a measured table (build-up, depth, frame sizes, glass % of opening, area per 10 mm of depth, brick-slip assumption).
+Crop arguments `margin_mm`, `depth_mm`, `elevation_below_mm`, `elevation_above_mm`. Mount Row PLANNING MODEL: sheets
+00028 (left bay L03, corner) and 00029 (middle bay L03) at 1:10, series "xx Sketch"; build-up 152.5 brick / 507.5 =
+660 mm; glass 54% / 56% of the opening. Also flipped the hand of the eight L04 `Windows_Sgl_Plain_SidePanel` windows on
+the south facade (side panels to the other side, Mihai's ask). Not saved. Known gap: the window family has no
+Top/Bottom/Front/Back references, so no head/sill or frame set-back dimensions (numbers are in the table).
+
 ### 2026-12-02: Photoshop lessons (separate from Revit), docs only
 
 New folder `photoshop/` with `PHOTOSHOP-LESSONS.md`: how Claude drives Photoshop over COM for presentation images
