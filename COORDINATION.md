@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-03: hub 1.59.12, split_wall refuses to rebuild hosted generic models
+- BuildTools.cs split_wall: inserts past the split are rebuilt (new ids). Wall-hosted generic models came back on the wrong face on Mount Row L02 (GRC bands/panels), so the tool now refuses when any fall past the split unless `rebuild_others: true`. Description says so; prefer Revit's Split Element on live models. Sheet lessons 38-39.
+
 ### 2026-12-03: hub 1.59.11, family_dims (list / label with formula / align in a family)
 - amily_dims added to FamilyFormTools.cs. Tried on the Mount Row side-panel window to put the frame on the opening and the centre at 34+225+34: the frame is held inside the sweep path sketch, so not possible through the API; values put back. Sheet lesson 37 (open).
 

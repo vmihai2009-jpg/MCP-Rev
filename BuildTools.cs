@@ -326,14 +326,17 @@ namespace BarrGazetas.RevitMcp
             {
                 Name = "split_wall",
                 Write = true,
-                Description = "Split a straight wall in two at a point (projected onto it). Windows, doors and openings stay where they are, each on the part it falls in. " +
+                Description = "Split a straight wall in two at a point (projected onto it). The original wall keeps the start part and its inserts as they are; windows, doors and openings past the split are REBUILT on the new part (new ids: tags on them are lost; mark, sill, size, flips and phase are copied). " +
+                              "Refuses when wall-hosted generic models (GRC bands, panels) fall past the split: they come back on the wrong face (rebuild_others: true to force). On a live model prefer Revit's own Split Element, which keeps every insert. " +
                               "Then give each part its own line or type (set_wall_line, change_type), e.g. where a façade steps in or changes thickness. One undo step.",
                 InputSchema = McpServer.Obj(("wall_id", "integer", "The wall", true), ("x", "number", "Split point, model mm", true), ("y", "number", "", true),
-                    ("gap_mm", "number", "Leave a gap this wide between the parts (default 0)", false)),
+                    ("gap_mm", "number", "Leave a gap this wide between the parts (default 0)", false),
+                    ("rebuild_others", "boolean", "Also rebuild hosted generic models past the split (they may land on the wrong face; default false)", false)),
                 Run = (app, a) =>
                 {
                     var doc = Writable(app);
                     var wall = GetWall(doc, a, "wall_id");
+                    RebuildOthers = Bool(a, "rebuild_others") ?? false;
                     long newId = 0;
                     var notes = Tx.Run(doc, "MCP: split wall", () => newId = SplitWall(doc, wall, Dbl(a, "x") ?? 0, Dbl(a, "y") ?? 0, Dbl(a, "gap_mm") ?? 0));
                     var w2 = doc.GetElement(new ElementId(newId)) as Wall;
@@ -959,6 +962,8 @@ namespace BarrGazetas.RevitMcp
             return new { id = wall.Id.Value, type = wt.Name, thicknessMm = R(wall.Width) };
         }
 
+        [ThreadStatic] private static bool RebuildOthers;
+
         private static long SplitWall(Document doc, Wall wall, double xMm, double yMm, double gapMm)
         {
             if (!(wall.Location is LocationCurve lc) || !(lc.Curve is Line line)) throw new InvalidOperationException("Only a straight wall can be split.");
@@ -979,6 +984,12 @@ namespace BarrGazetas.RevitMcp
                 return bb == null ? 0 : ((bb.Min + bb.Max) / 2 - p0).DotProduct(dir);
             }
             var moving = inserts.Where(e => Along(e) > t).ToList();
+            // 1.59.12: the inserts past the split are rebuilt (new ids: tags on them are lost). Wall-hosted generic models
+            // (GRC bands, panels) come back on the wrong face, so they are refused unless asked for.
+            var others = moving.Where(e => e is FamilyInstance f && f.Category != null
+                && f.Category.Id.Value != (long)BuiltInCategory.OST_Windows && f.Category.Id.Value != (long)BuiltInCategory.OST_Doors).ToList();
+            if (others.Count > 0 && !RebuildOthers)
+                throw new InvalidOperationException($"Not split: {others.Count} hosted element(s) other than windows/doors fall past the split ({string.Join(", ", others.Take(8).Select(e => e.Id.Value))}) and would be rebuilt on the wrong face. Split at the other end so they stay on the original wall, split in Revit (Modify > Split Element keeps every insert), or pass rebuild_others: true and check them after.");
 
             // The second part: a copy of the wall. Whatever Revit copied with it is removed; the inserts past the split are rebuilt on it.
             var copyId = ElementTransformUtils.CopyElement(doc, wall.Id, XYZ.Zero).First();
