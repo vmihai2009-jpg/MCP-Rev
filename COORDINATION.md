@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-03: hub 1.59.11, family_dims (list / label with formula / align in a family)
+- amily_dims added to FamilyFormTools.cs. Tried on the Mount Row side-panel window to put the frame on the opening and the centre at 34+225+34: the frame is held inside the sweep path sketch, so not possible through the API; values put back. Sheet lesson 37 (open).
+
 ### 2026-12-03: hub 1.59.7, family_forms (delete a family's solids and reload)
 - New tool amily_forms (FamilyFormTools.cs). Used on Mount Row: side panels removed from BGA_MR_Window_Openable_Side Panels (12 windows), type Widths set to the frame width (1842 / 1920). Model not saved. Sheet lesson 36.
 
