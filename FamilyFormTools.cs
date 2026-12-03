@@ -86,8 +86,9 @@ namespace BarrGazetas.RevitMcp
                 InputSchema = Schema(
                     ("family", S("string", "Family name (exact)"), true),
                     ("type", S("string", "Type to evaluate in (default the first)"), false),
-                    ("set", Arr("object", "[{id, mm}] unlabelled dimensions to change, or [{id, param, formula}] to label one with a type parameter driven by a formula (kept, so it stays a constraint)"), false),
-                    ("align", Arr("object", "[{line, plane, view (default Exterior), delete_dims: [ids]}]: put a sketch line on a reference plane and lock it (after dropping the dimensions that held it)"), false),
+                    ("set", Arr("object", "[{id, mm}] unlabelled dimensions to change, or [{id, param, formula}] to label one with a type parameter driven by a formula (kept, so it stays a constraint), or [{id, param, instance: true, mm | formula}] to label one with an INSTANCE parameter (mm = its default)"), false),
+                    ("planes", Arr("object", "[{name, from (plane name or id), mm (signed, along +x/+y/+z), param, instance, value | formula, view (default Ref. Level)}]: add a reference plane parallel to another, held by a dimension labelled with param (or locked). Done before align."), false),
+                    ("align", Arr("object", "[{line, plane | plane_name, view (default Exterior), delete_dims: [ids]}]: put a sketch line on a reference plane and lock it (after dropping the dimensions that held it)"), false),
                     ("confirm", S("boolean", "true to change and reload"), false)),
                 Run = (app, a) =>
                 {
@@ -96,7 +97,7 @@ namespace BarrGazetas.RevitMcp
                     var fam = new FilteredElementCollector(doc).OfClass(typeof(Family)).Cast<Family>().FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
                               ?? throw new ArgumentException($"No family \"{name}\".");
                     string famName = fam.Name;
-                    var sets = ((a?["set"] as JsonArray) ?? new JsonArray()).OfType<JsonObject>().Select(o => (id: Args.Long(o, "id") ?? 0, mm: Args.Dbl(o, "mm") ?? 0, formula: Args.Str(o, "formula"), param: Args.Str(o, "param"))).ToList();
+                    var sets = ((a?["set"] as JsonArray) ?? new JsonArray()).OfType<JsonObject>().Select(o => (id: Args.Long(o, "id") ?? 0, mm: Args.Dbl(o, "mm") ?? 0, formula: Args.Str(o, "formula"), param: Args.Str(o, "param"), instance: Args.Bool(o, "instance") == true)).ToList();
                     bool confirm = Args.Bool(a, "confirm") == true;
                     Document fdoc = doc.EditFamily(fam);
                     try
@@ -137,20 +138,74 @@ namespace BarrGazetas.RevitMcp
                         var formulas = fm.Parameters.Cast<FamilyParameter>().Where(p => !string.IsNullOrEmpty(p.Formula)).Select(p => new { p.Definition.Name, p.Formula }).ToList();
                         var aligns = ((a?["align"] as JsonArray) ?? new JsonArray()).OfType<JsonObject>()
                             .Select(o => (line: Args.Long(o, "line") ?? 0, plane: Args.Long(o, "plane") ?? 0, view: Args.Str(o, "view"),
-                                          drop: ((o["delete_dims"] as JsonArray) ?? new JsonArray()).Select(n => (long)(double)n).ToList())).ToList();
-                        if (!confirm || (sets.Count == 0 && aligns.Count == 0))
-                            return new { family = famName, type = fm.CurrentType?.Name, dimensions = list, formulas, next = "set: [{id, mm}] / align: [{line, plane, view, delete_dims}] with confirm: true changes the family in every type and reloads." };
+                                          drop: ((o["delete_dims"] as JsonArray) ?? new JsonArray()).Select(n => (long)(double)n).ToList(),
+                                          planeName: Args.Str(o, "plane_name"))).ToList();
+                        var planes = ((a?["planes"] as JsonArray) ?? new JsonArray()).OfType<JsonObject>().ToList();
+                        if (!confirm || (sets.Count == 0 && aligns.Count == 0 && planes.Count == 0))
+                            return new { family = famName, type = fm.CurrentType?.Name, dimensions = list, formulas,
+                                lines = new FilteredElementCollector(fdoc).OfClass(typeof(CurveElement)).Cast<CurveElement>().Where(c => c.GeometryCurve is Line)
+                                    .Select(c => { var l = c.GeometryCurve; XYZ s = l.GetEndPoint(0), e = l.GetEndPoint(1);
+                                        return new { id = c.Id.Value,
+                                                     from = new[] { Math.Round(s.X * Mm, 1), Math.Round(s.Y * Mm, 1), Math.Round(s.Z * Mm, 1) },
+                                                     to = new[] { Math.Round(e.X * Mm, 1), Math.Round(e.Y * Mm, 1), Math.Round(e.Z * Mm, 1) } }; }).ToList(),
+                                next = "set: [{id, mm}] / planes: [{name, from, mm, param, instance, value}] / align: [{line, plane | plane_name, view, delete_dims}] with confirm: true changes the family in every type and reloads." };
                         var done = new List<object>();
+                        ReferencePlane PlaneByName(string n) => new FilteredElementCollector(fdoc).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().FirstOrDefault(r => r.Name == n);
                         using (var t = new Transaction(fdoc, "MCP: family dims"))
                         {
                             t.Start();
+                            // 1.59.17: new reference planes, each parallel to another (from: name or id) at mm along the family axis
+                            // its normal follows (+ = towards +x/+y/+z), held by a dimension that is labelled (param, instance)
+                            // or locked. Dimensions to a hosted family's host wall can't be labelled: hang the forms off these planes
+                            // instead (align below), e.g. an instance Offset that pushes a wall-hosted panel off its host's face.
+                            foreach (var po in planes)
+                            {
+                                string pname = Args.Str(po, "name") ?? throw new ArgumentException("planes: give name.");
+                                string from = Args.Str(po, "from") ?? throw new ArgumentException($"{pname}: give from (a plane's name or id).");
+                                var src = (long.TryParse(from, out long fid) ? fdoc.GetElement(new ElementId(fid)) as ReferencePlane : PlaneByName(from))
+                                          ?? throw new ArgumentException($"{pname}: no reference plane \"{from}\".");
+                                double pmm = Args.Dbl(po, "mm") ?? throw new ArgumentException($"{pname}: give mm (not 0: a dimension needs a length to be made).");
+                                var n = src.Normal; if (n.X + n.Y + n.Z < 0) n = n.Negate();
+                                var shift = n.Multiply(pmm / Mm);
+                                string vname = Args.Str(po, "view") ?? "Ref. Level";
+                                var view = new FilteredElementCollector(fdoc).OfClass(typeof(View)).Cast<View>().FirstOrDefault(v => !v.IsTemplate && v.Name == vname)
+                                           ?? throw new ArgumentException($"No view \"{vname}\" in the family.");
+                                var rp = fdoc.FamilyCreate.NewReferencePlane(src.BubbleEnd + shift, src.FreeEnd + shift, src.Normal.CrossProduct(src.Direction), view);
+                                rp.Name = pname;
+                                fdoc.Regenerate();
+                                var ra = new ReferenceArray(); ra.Append(src.GetReference()); ra.Append(rp.GetReference());
+                                var p0 = (src.BubbleEnd + src.FreeEnd) / 2;
+                                var dim = fdoc.FamilyCreate.NewDimension(view, Line.CreateBound(p0, p0 + shift), ra);
+                                string param = Args.Str(po, "param");
+                                if (param != null)
+                                {
+                                    bool inst = Args.Bool(po, "instance") == true;
+                                    var p = fm.get_Parameter(param) ?? fm.AddParameter(param, GroupTypeId.Constraints, SpecTypeId.Length, inst);
+                                    dim.FamilyLabel = p;
+                                    string formula = Args.Str(po, "formula");
+                                    if (formula != null) fm.SetFormula(p, formula);
+                                    else { double val = Args.Dbl(po, "value") ?? Math.Abs(pmm); foreach (FamilyType ft in fm.Types) { fm.CurrentType = ft; fm.Set(p, val / Mm); } }
+                                }
+                                else dim.IsLocked = true;
+                                fdoc.Regenerate();
+                                done.Add(new { plane = pname, id = rp.Id.Value, from = src.Name, mm = pmm, dimension = dim.Id.Value, param, locked = param == null });
+                            }
                             // 1.59.10: a sketch line held by dimensions that can't be labelled (e.g. inside a sweep path): drop those
                             // dimensions, move the line onto the reference plane and lock it there (alignment), so it follows the plane
-                            foreach (var (line, plane, viewName, drop) in aligns)
+                            foreach (var (line, plane, viewName, drop, planeName) in aligns)
                             {
-                                if (drop.Count > 0) fdoc.Delete(drop.Select(i => new ElementId(i)).ToList());
+                                // 1.59.19: a sketch's own dimensions can't be deleted outside sketch mode: unlock those instead
+                                foreach (var di in drop)
+                                {
+                                    var de = fdoc.GetElement(new ElementId(di));
+                                    if (de == null) continue;
+                                    bool gone = false;
+                                    using (var st = new SubTransaction(fdoc)) { st.Start(); try { fdoc.Delete(de.Id); st.Commit(); gone = true; } catch { st.RollBack(); } }
+                                    if (!gone && de is Dimension dd && dd.NumberOfSegments <= 1 && dd.IsLocked) dd.IsLocked = false;
+                                }
                                 var mc = fdoc.GetElement(new ElementId(line)) as CurveElement ?? throw new ArgumentException($"{line} is not a line of this family.");
-                                var rp = fdoc.GetElement(new ElementId(plane)) as ReferencePlane ?? throw new ArgumentException($"{plane} is not a reference plane.");
+                                var rp = (planeName != null ? PlaneByName(planeName) : fdoc.GetElement(new ElementId(plane)) as ReferencePlane)
+                                         ?? throw new ArgumentException($"{(object)planeName ?? plane} is not a reference plane.");
                                 var c = mc.GeometryCurve; var mid = c.Evaluate(0.5, true);
                                 var n = rp.Normal; double off = (rp.BubbleEnd - mid).DotProduct(n);
                                 if (Math.Abs(off) > 1e-9) ElementTransformUtils.MoveElement(fdoc, mc.Id, n.Multiply(off));
@@ -163,13 +218,27 @@ namespace BarrGazetas.RevitMcp
                                 fdoc.FamilyCreate.NewAlignment(view, rp.GetReference(), mc.GeometryCurve.Reference);
                                 done.Add(new { line, plane, movedMm = Math.Round(off * Mm, 1), aligned = true, droppedDims = drop });
                             }
-                            foreach (var (id, mm, formula, param) in sets)
+                            foreach (var (id, mm, formula, param, instance) in sets)
                             {
                                 var d = fdoc.GetElement(new ElementId(id)) as Dimension ?? throw new ArgumentException($"{id} is not a dimension of this family.");
                                 if (d.NumberOfSegments > 1) throw new ArgumentException($"{id} has several segments: give a single dimension.");
                                 FamilyParameter lab = null; try { lab = d.FamilyLabel; } catch { }
                                 if (lab != null) throw new ArgumentException($"{id} is labelled \"{lab.Definition.Name}\": change that parameter in the project instead.");
                                 if (d.IsLocked) d.IsLocked = false;
+                                if (instance)
+                                {
+                                    // 1.59.17: label it with an INSTANCE parameter, so one placed copy can change it alone
+                                    // (e.g. an Offset that pushes a wall-hosted panel off its host's face). mm = its value in every type.
+                                    string pn = param ?? throw new ArgumentException($"{id}: give param (the parameter's name) with instance.");
+                                    var p = fm.get_Parameter(pn) ?? fm.AddParameter(pn, GroupTypeId.Constraints, SpecTypeId.Length, true);
+                                    if (!p.IsInstance) throw new ArgumentException($"\"{pn}\" is a type parameter already.");
+                                    d.FamilyLabel = p;
+                                    if (formula != null) fm.SetFormula(p, formula);
+                                    else foreach (FamilyType ft in fm.Types) { fm.CurrentType = ft; fm.Set(p, mm / Mm); }
+                                    fdoc.Regenerate();
+                                    done.Add(new { id, param = pn, instance = true, formula, mm = formula == null ? mm : (double?)null });
+                                    continue;
+                                }
                                 if (formula != null)
                                 {
                                     // keep the constraint: label it with a (new or existing) type parameter driven by the formula

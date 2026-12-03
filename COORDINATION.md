@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-03: hub 1.59.20, family_dims adds offset planes (instance labels)
+- FamilyFormTools.cs family_dims: `planes: [{name, from, mm, param, instance, value | formula}]` adds a reference plane parallel to another, held by a labelled (or locked) dimension; `set` can label with an instance parameter (`instance: true`); `align` takes `plane_name` and unlocks sketch dimensions it can't delete; the listing shows sketch lines with coordinates. Used to give BGA_GRC Panel_No Sill and MR_GRC-Panel an instance Offset so the Mount Row GRC went back out 72.5 after its walls were pushed in. Sheet lesson 44.
+
 ### 2026-12-03: hub 1.59.16, void_cuts and void_prism (repeat a void cut on other floors)
 - TypeJoinTools.cs: `void_cuts` (list what a void cuts / is cut by and its family's Cut with Voids When Loaded; copy a loadable void by offsets with cuts; `cut: [ids]` makes an existing void cut) and `void_prism` (builds a Generic Model family holding one void extrusion from a plan outline in model mm, loads it, places it per level and adds the cuts). The API can't create or copy hosted in-place families, so this is how Mihai's in-place void on Mount Row L03 was repeated on L02/L01. Sheet lessons 42-43.
 
