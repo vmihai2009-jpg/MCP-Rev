@@ -161,6 +161,180 @@ namespace BarrGazetas.RevitMcp
                     return new { done, failed, revit };
                 }
             };
+
+            // 1.59.14: void_cuts. A person's in-place void that trims a wall (Mount Row L03 corner) copied to the floors below:
+            // CopyElement makes the copy, but the cut is a relationship (InstanceVoidCutUtils) that has to be made again.
+            yield return new RevitTool
+            {
+                Name = "void_cuts",
+                Write = true,
+                Description = "Voids that cut other elements (in-place or loaded families with unattached voids). Without copies: lists what element_id cuts and what cuts it. " +
+                              "With copies [{dx, dy, dz, cut: [ids]}] (mm): copies element_id by each offset and makes each copy cut the elements listed in its cut. One undo step. " +
+                              "Use it to repeat a void someone modelled on one floor onto others: list it first, then copy with dz = level difference and cut = that floor's matching elements.",
+                InputSchema = Schema(
+                    ("element_id", S("integer", "The void (family instance)"), true),
+                    ("copies", Arr("object", "[{dx, dy, dz, cut: [element ids]}]"), false),
+                    ("cut", Arr("integer", "Make element_id itself cut these elements (no copying)"), false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    var src = doc.GetElement(new ElementId(Args.Long(a, "element_id") ?? 0)) ?? throw new ArgumentException("element_id not found.");
+                    object Describe(Element e) => new
+                    {
+                        id = e.Id.Value, name = e.Name, inPlace = (e as FamilyInstance)?.Symbol?.Family?.IsInPlace,
+                        cuts = InstanceVoidCutUtils.GetElementsBeingCut(e).Select(i => new { id = i.Value, name = doc.GetElement(i)?.Name, category = doc.GetElement(i)?.Category?.Name }).ToList(),
+                        cutBy = InstanceVoidCutUtils.GetCuttingVoidInstances(e).Select(i => i.Value).ToList(),
+                        box = Box(e),
+                    };
+                    object Box(Element e) { var bb = e.get_BoundingBox(null); return bb == null ? null : new { min = new[] { R1(bb.Min.X), R1(bb.Min.Y), R1(bb.Min.Z) }, max = new[] { R1(bb.Max.X), R1(bb.Max.Y), R1(bb.Max.Z) } }; }
+                    double R1(double ft) => Math.Round(ft * Mm, 1);
+                    var copies = (a?["copies"] as JsonArray)?.OfType<JsonObject>().ToList();
+                    var fam = (src as FamilyInstance)?.Symbol?.Family;
+                    var cutFlag = fam?.get_Parameter(BuiltInParameter.FAMILY_ALLOW_CUT_WITH_VOIDS)?.AsInteger();
+                    var direct = (a?["cut"] as JsonArray)?.Select(v => (long)(double)v).ToList();
+                    if (direct != null && direct.Count > 0)
+                    {
+                        var ok = new List<long>(); var bad = new List<object>();
+                        var rv = BuildTools.Tx.Run(doc, "MCP: void cuts", () =>
+                        {
+                            foreach (var t in direct)
+                            {
+                                var target = doc.GetElement(new ElementId(t));
+                                try
+                                {
+                                    if (target == null) throw new ArgumentException("not found");
+                                    if (!InstanceVoidCutUtils.CanBeCutWithVoid(target)) throw new ArgumentException("can't be cut by a void");
+                                    if (!InstanceVoidCutUtils.IsVoidInstanceCuttingElement(src)) throw new ArgumentException("the family has no void that can cut (Cut with Voids When Loaded off?)");
+                                    if (!InstanceVoidCutUtils.InstanceVoidCutExists(target, src)) InstanceVoidCutUtils.AddInstanceVoidCut(doc, target, src);
+                                    ok.Add(t);
+                                }
+                                catch (Exception ex) { bad.Add(new { id = t, why = ex.Message }); }
+                            }
+                        });
+                        return new { source = Describe(src), cutWithVoidsWhenLoaded = cutFlag, cut = ok, failed = bad, revit = rv };
+                    }
+                    if (copies == null || copies.Count == 0) return new { source = Describe(src), cutWithVoidsWhenLoaded = cutFlag, canCut = InstanceVoidCutUtils.IsVoidInstanceCuttingElement(src) };
+                    var made = new List<object>();
+                    var revit = BuildTools.Tx.Run(doc, "MCP: copy void with its cuts", () =>
+                    {
+                        foreach (var c in copies)
+                        {
+                            var off = new XYZ(((double?)c["dx"] ?? 0) / Mm, ((double?)c["dy"] ?? 0) / Mm, ((double?)c["dz"] ?? 0) / Mm);
+                            var newId = ElementTransformUtils.CopyElement(doc, src.Id, off).First();
+                            doc.Regenerate();
+                            var copy = doc.GetElement(newId);
+                            var cutDone = new List<long>(); var cutFailed = new List<object>();
+                            foreach (var t in (c["cut"] as JsonArray)?.Select(v => (long)(double)v) ?? Enumerable.Empty<long>())
+                            {
+                                var target = doc.GetElement(new ElementId(t));
+                                try
+                                {
+                                    if (target == null) throw new ArgumentException("not found");
+                                    if (!InstanceVoidCutUtils.CanBeCutWithVoid(target)) throw new ArgumentException("can't be cut by a void");
+                                    if (!InstanceVoidCutUtils.InstanceVoidCutExists(target, copy)) InstanceVoidCutUtils.AddInstanceVoidCut(doc, target, copy);
+                                    cutDone.Add(t);
+                                }
+                                catch (Exception ex) { cutFailed.Add(new { id = t, why = ex.Message }); }
+                            }
+                            made.Add(new { copy = newId.Value, name = copy?.Name, box = copy == null ? null : Box(copy), cuts = cutDone, failed = cutFailed });
+                        }
+                    });
+                    return new { source = Describe(src), made, revit, undo = "One undo step in Revit." };
+                }
+            };
+
+            // 1.59.14: void_prism. Hosted in-place voids can't be copied through the API ("Copying of hosted in-place
+            // families is not supported"), so the same cut is made as a small loadable family: one unattached void
+            // extrusion from a plan outline in MODEL coordinates (family origin = model origin), "Cut with Voids When
+            // Loaded" on, placed at each level and told to cut the elements given.
+            yield return new RevitTool
+            {
+                Name = "void_prism",
+                Write = true,
+                Description = "Cut elements with a vertical void prism: points [[x, y], ...] a plan outline in model mm, height_mm, and placements [{level, base_offset_mm, cut: [ids]}]. " +
+                              "Makes (or reuses, by family name) a Generic Model family holding just that void, places one per placement and makes it cut the listed elements. Editable after: it is an ordinary family. " +
+                              "Use it to repeat on other floors a void someone modelled in place (read its shape from the cut element's plan with element_geometry). One undo step for the placing.",
+                InputSchema = Schema(
+                    ("name", S("string", "Family name (default MCP_Void)"), false),
+                    ("points", Arr("array", "Plan outline [[x, y], ...] model mm (3 or more)"), true),
+                    ("height_mm", S("number", "Height of the prism"), true),
+                    ("placements", Arr("object", "[{level, base_offset_mm, cut: [ids]}]"), true)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    string name = Args.Str(a, "name") ?? "MCP_Void";
+                    var pts = (a?["points"] as JsonArray)?.OfType<JsonArray>().Select(p => new XYZ((double)p[0] / Mm, (double)p[1] / Mm, 0)).ToList();
+                    if (pts == null || pts.Count < 3) throw new ArgumentException("Give 3 or more points.");
+                    double h = (Args.Dbl(a, "height_mm") ?? 0) / Mm;
+                    if (h <= 0) throw new ArgumentException("Give height_mm.");
+                    var places = (a?["placements"] as JsonArray)?.OfType<JsonObject>().ToList() ?? throw new ArgumentException("Give placements.");
+
+                    var fam = new FilteredElementCollector(doc).OfClass(typeof(Family)).Cast<Family>().FirstOrDefault(f => f.Name == name);
+                    bool built = false;
+                    if (fam == null)
+                    {
+                        var fdoc = app.Application.NewFamilyDocument(ProfileFamilyBuilder.Template(app, "Metric Generic Model.rft"));
+                        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "BGMCP", name + ".rfa");
+                        try
+                        {
+                            using (var t = new Transaction(fdoc, "void"))
+                            {
+                                t.Start();
+                                if (fdoc.FamilyManager.CurrentType == null) fdoc.FamilyManager.NewType("Default");
+                                var sp = SketchPlane.Create(fdoc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
+                                var loop = new CurveArray();
+                                for (int i = 0; i < pts.Count; i++) loop.Append(Line.CreateBound(pts[i], pts[(i + 1) % pts.Count]));
+                                var prof = new CurveArrArray(); prof.Append(loop);
+                                fdoc.FamilyCreate.NewExtrusion(false, prof, sp, h);
+                                fdoc.OwnerFamily.get_Parameter(BuiltInParameter.FAMILY_ALLOW_CUT_WITH_VOIDS)?.Set(1);
+                                if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Revit would not keep the void family");
+                            }
+                            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+                            fdoc.SaveAs(path, new SaveAsOptions { OverwriteExistingFile = true });
+                        }
+                        finally { fdoc.Close(false); }
+                        using (var t = new Transaction(doc, "MCP: load void family"))
+                        {
+                            t.Start();
+                            if (!doc.LoadFamily(path, out fam)) throw new InvalidOperationException("Revit would not load " + path);
+                            t.Commit();
+                        }
+                        built = true;
+                    }
+                    var sym = (FamilySymbol)doc.GetElement(fam.GetFamilySymbolIds().First());
+                    var made = new List<object>();
+                    var revit = BuildTools.Tx.Run(doc, "MCP: place void prisms", () =>
+                    {
+                        if (!sym.IsActive) sym.Activate();
+                        foreach (var p in places)
+                        {
+                            string lvName = (string)p["level"];
+                            var lvl = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault(l => l.Name == lvName) ?? throw new ArgumentException("No level " + lvName);
+                            double off = ((double?)p["base_offset_mm"] ?? 0) / Mm;
+                            var inst = doc.Create.NewFamilyInstance(new XYZ(0, 0, lvl.Elevation + off), sym, lvl, Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+                            inst.get_Parameter(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM)?.Set(off);
+                            doc.Regenerate();
+                            var cutDone = new List<long>(); var cutFailed = new List<object>();
+                            foreach (var t in (p["cut"] as JsonArray)?.Select(v => (long)(double)v) ?? Enumerable.Empty<long>())
+                            {
+                                var target = doc.GetElement(new ElementId(t));
+                                try
+                                {
+                                    if (target == null) throw new ArgumentException("not found");
+                                    if (!InstanceVoidCutUtils.CanBeCutWithVoid(target)) throw new ArgumentException("can't be cut by a void");
+                                    InstanceVoidCutUtils.AddInstanceVoidCut(doc, target, inst);
+                                    cutDone.Add(t);
+                                }
+                                catch (Exception ex) { cutFailed.Add(new { id = t, why = ex.Message }); }
+                            }
+                            var bb = inst.get_BoundingBox(null);
+                            made.Add(new { id = inst.Id.Value, level = lvName, cuts = cutDone, failed = cutFailed,
+                                box = bb == null ? null : new { min = new[] { Math.Round(bb.Min.X * Mm, 1), Math.Round(bb.Min.Y * Mm, 1), Math.Round(bb.Min.Z * Mm, 1) }, max = new[] { Math.Round(bb.Max.X * Mm, 1), Math.Round(bb.Max.Y * Mm, 1), Math.Round(bb.Max.Z * Mm, 1) } } });
+                        }
+                    });
+                    return new { family = fam.Name, built, made, revit, undo = "Placing is one undo step; the family load is another." };
+                }
+            };
         }
     }
 }

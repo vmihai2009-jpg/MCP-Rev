@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-03: hub 1.59.16, void_cuts and void_prism (repeat a void cut on other floors)
+- TypeJoinTools.cs: `void_cuts` (list what a void cuts / is cut by and its family's Cut with Voids When Loaded; copy a loadable void by offsets with cuts; `cut: [ids]` makes an existing void cut) and `void_prism` (builds a Generic Model family holding one void extrusion from a plan outline in model mm, loads it, places it per level and adds the cuts). The API can't create or copy hosted in-place families, so this is how Mihai's in-place void on Mount Row L03 was repeated on L02/L01. Sheet lessons 42-43.
+
 ### 2026-12-03: hub 1.59.13, split_wall splits like Split Element (no rebuilding)
 - BuildTools.cs SplitWall rewritten: Revit copies the wall with its inserts; the original keeps the part with more inserts (`keep`: start/end/auto), the other part keeps Revit's copies (marks restored, tags re-made, `renumbered` lists old -> new ids). The 1.59.12 refusal/rebuild_others is gone. Unjoin the wall from piers first (circular references). Used on Mount Row L02/L01 to copy the L03 corner bay; every insert checked in place. Sheet lesson 41.
 
