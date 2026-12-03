@@ -559,9 +559,19 @@ namespace BarrGazetas.RevitMcp
                     {
                         string name = Str(a, "type_name") ?? throw new ArgumentException("Give type_id or type_name.");
                         var types = new FilteredElementCollector(doc).OfCategoryId(first.Category.Id).WhereElementIsElementType().Cast<ElementType>().ToList();
-                        type = types.FirstOrDefault(t => $"{t.FamilyName}: {t.Name}".Equals(name, StringComparison.OrdinalIgnoreCase))
-                            ?? types.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-                            ?? throw new ArgumentException($"No {first.Category.Name} type called \"{name}\". See list_types.");
+                        type = types.FirstOrDefault(t => $"{t.FamilyName}: {t.Name}".Equals(name, StringComparison.OrdinalIgnoreCase));
+                        if (type == null)
+                        {
+                            // 1.59.4: a bare type name shared by several families is ambiguous (Mount Row: "2400x2525" is in the
+                            // side-panel AND the transom window family; the first match put a transom window in). Prefer the
+                            // family the elements already have, else refuse and list the choices.
+                            var byName = types.Where(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+                            string ownFamily = (doc.GetElement(first.GetTypeId()) as ElementType)?.FamilyName;
+                            type = byName.Count == 1 ? byName[0] : byName.FirstOrDefault(t => t.FamilyName == ownFamily);
+                            if (type == null && byName.Count > 1)
+                                throw new ArgumentException($"\"{name}\" is a type in {byName.Count} families: " + string.Join(", ", byName.Select(t => $"\"{t.FamilyName}: {t.Name}\" (id {t.Id.Value})")) + ". Give \"Family: Type\" or type_id.");
+                            if (type == null) throw new ArgumentException($"No {first.Category.Name} type called \"{name}\". See list_types.");
+                        }
                     }
                     var changed = new List<long>();
                     var failed = new List<object>();

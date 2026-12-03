@@ -698,6 +698,11 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-03: hub 1.59.5, cad_overlay (markup DWG over a view), change_type refuses ambiguous type names
+- New tool cad_overlay (CadOverlayTools.cs): link a DWG into one view, placed by 1-2 point pairs, stood up in elevations, imports unhidden in that view (no template), foreground. Used on the Mount Row 00028 bay study plan and elevation.
+- RevitTools.cs change_type: a bare type name in several families now uses the element's own family or refuses with the list (it had put transom windows in).
+- The jamb detail of 1.59.0 was undone on Mihai's word; he is modelling it himself over the overlay. Sheet lesson 35.
+
 ### 2026-12-03: hub 1.59.0, wall_type_layers / type_duplicate / join_geometry, write calls may keep their own phase
 - New tools (TypeJoinTools.cs): `wall_type_layers` (basic wall type from layers outside to inside, materials made if missing), `type_duplicate` (copy any type, set type parameters, switch chosen instances), `join_geometry` (pairs [cutter, cut], joins and sets the order; `unjoin: true`).
 - Hub.cs: PhaseKeeper is skipped when a write call's arguments name `"phase"`, so proposed work can go in "New Construction".
