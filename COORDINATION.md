@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-03: hub 1.59.7, family_forms (delete a family's solids and reload)
+- New tool amily_forms (FamilyFormTools.cs). Used on Mount Row: side panels removed from BGA_MR_Window_Openable_Side Panels (12 windows), type Widths set to the frame width (1842 / 1920). Model not saved. Sheet lesson 36.
+
 ### 2026-12-03: hub 1.59.5, cad_overlay (markup DWG over a view), change_type refuses ambiguous type names
 - New tool cad_overlay (CadOverlayTools.cs): link a DWG into one view, placed by 1-2 point pairs, stood up in elevations, imports unhidden in that view (no template), foreground. Used on the Mount Row 00028 bay study plan and elevation.
 - RevitTools.cs change_type: a bare type name in several families now uses the element's own family or refuses with the list (it had put transom windows in).
