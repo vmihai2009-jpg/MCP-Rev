@@ -127,6 +127,82 @@ namespace BarrGazetas.RevitMcp
                 }
             };
 
+            // 1.59.21: make a wall type's facing layer wrap round free ends / inserts (Revit's "Wrapping at Ends/Inserts" plus
+            // each layer's Wraps tick). Only layers OUTSIDE the core wrap, so exterior_shell can move the core boundary
+            // (and give those layers a finish function) when the brick was modelled as a core Structure layer.
+            yield return new RevitTool
+            {
+                Name = "wall_type_wrap",
+                Write = true,
+                Description = "Make layers of a basic wall type wrap round the wall's free ends and/or inserts. at_ends: none|exterior|interior; at_inserts: none|exterior|interior|both; " +
+                              "wraps: [layer indexes, 0 = outermost] that wrap (the others are unticked; default: every layer outside the core); exterior_shell: n puts the outer n layers outside the core " +
+                              "(a Structure layer among them becomes Finish1: only layers outside the core can wrap). Wrapping shows only at free ends (not joined) and at inserts. Every wall of the type changes. " +
+                              "Without confirm: true it only lists the type's layers and settings. One undo step.",
+                InputSchema = Schema(
+                    ("type", S("string", "Wall type name or id"), true),
+                    ("at_ends", S("string", "none | exterior | interior"), false),
+                    ("at_inserts", S("string", "none | exterior | interior | both"), false),
+                    ("wraps", Arr("integer", "Layer indexes (0 = outermost) that wrap"), false),
+                    ("exterior_shell", S("integer", "Number of outer layers to put outside the core"), false),
+                    ("confirm", S("boolean", "true to change"), false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    string tn = Args.Str(a, "type") ?? throw new ArgumentException("Give type.");
+                    var wt = (long.TryParse(tn, out long tid) ? doc.GetElement(new ElementId(tid)) as WallType
+                              : new FilteredElementCollector(doc).OfClass(typeof(WallType)).Cast<WallType>().FirstOrDefault(t => t.Name.Equals(tn, StringComparison.OrdinalIgnoreCase)))
+                             ?? throw new ArgumentException($"No wall type \"{tn}\".");
+                    if (wt.Kind != WallKind.Basic) throw new ArgumentException($"\"{wt.Name}\" is not a basic wall type.");
+                    object Describe()
+                    {
+                        var c = wt.GetCompoundStructure();
+                        return new
+                        {
+                            type = wt.Name, id = wt.Id.Value,
+                            atEnds = wt.get_Parameter(BuiltInParameter.WRAPPING_AT_ENDS_PARAM)?.AsValueString(),
+                            atInserts = wt.get_Parameter(BuiltInParameter.WRAPPING_AT_INSERTS_PARAM)?.AsValueString(),
+                            exteriorShell = c.GetNumberOfShellLayers(ShellLayerType.Exterior), interiorShell = c.GetNumberOfShellLayers(ShellLayerType.Interior),
+                            layers = c.GetLayers().Select((l, i) => new { index = i, function = l.Function.ToString(), material = (doc.GetElement(l.MaterialId) as Material)?.Name, mm = Math.Round(l.Width * Mm, 1), wraps = c.ParticipatesInWrapping(i) }).ToList(),
+                        };
+                    }
+                    if (Args.Bool(a, "confirm") != true) return new { now = Describe(), next = "Give at_ends / at_inserts / wraps / exterior_shell with confirm: true." };
+                    int Code(string v, bool inserts)
+                    {
+                        switch ((v ?? "").Trim().ToLowerInvariant())
+                        {
+                            case "none": case "do not wrap": return 0;
+                            case "exterior": return 1;
+                            case "interior": return 2;
+                            case "both": if (inserts) return 3; break;
+                        }
+                        throw new ArgumentException($"\"{v}\": use none, exterior, interior{(inserts ? " or both" : "")}.");
+                    }
+                    var notes = new List<string>();
+                    var revit = BuildTools.Tx.Run(doc, "MCP: wall type wrapping", () =>
+                    {
+                        var cs = wt.GetCompoundStructure();
+                        int n = cs.LayerCount;
+                        if (Args.Long(a, "exterior_shell") is long sh)
+                        {
+                            for (int i = 0; i < sh && i < n; i++)
+                                if (cs.GetLayerFunction(i) == MaterialFunctionAssignment.Structure) { cs.SetLayerFunction(i, MaterialFunctionAssignment.Finish1); notes.Add($"layer {i}: Structure -> Finish1"); }
+                            cs.SetNumberOfShellLayers(ShellLayerType.Exterior, (int)sh);
+                            if (cs.StructuralMaterialIndex < sh) { int s = Enumerable.Range((int)sh, n - (int)sh).FirstOrDefault(i => cs.GetLayerFunction(i) == MaterialFunctionAssignment.Structure); cs.StructuralMaterialIndex = s; }
+                        }
+                        if (a?["wraps"] is JsonArray wr)
+                        {
+                            var set = wr.Select(x => (int)(double)x).ToHashSet();
+                            for (int i = 0; i < n; i++) if (cs.IsLayerValid(i, cs.GetLayers()[i])) { try { cs.SetParticipatesInWrapping(i, set.Contains(i)); } catch (Exception ex) { if (set.Contains(i)) notes.Add($"layer {i} can't wrap: {ex.Message}"); } }
+                        }
+                        if (!cs.IsValid(doc, out var errs, out _)) throw new InvalidOperationException("Revit refuses the layers: " + string.Join(", ", errs.Select(e => e.ToString())));
+                        wt.SetCompoundStructure(cs);
+                        if (Args.Str(a, "at_ends") is string e1) wt.get_Parameter(BuiltInParameter.WRAPPING_AT_ENDS_PARAM).Set(Code(e1, false));
+                        if (Args.Str(a, "at_inserts") is string e2) wt.get_Parameter(BuiltInParameter.WRAPPING_AT_INSERTS_PARAM).Set(Code(e2, true));
+                    });
+                    return new { now = Describe(), notes, revit, undo = "One undo step in Revit." };
+                }
+            };
+
             yield return new RevitTool
             {
                 Name = "join_geometry",

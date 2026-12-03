@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-03: hub 1.59.21, wall_type_wrap
+- TypeJoinTools.cs: `wall_type_wrap` lists a basic wall type's layers, shells and wrapping, or (confirm) sets Wrapping at Ends / at Inserts, which layers wrap, and `exterior_shell` (moves the core boundary; a Structure layer moved out becomes Finish1). Used on Mount Row MR_Ext_Ins 447 so the brick wraps the jamb infills. Sheet lesson 47.
+
 ### 2026-12-03: hub 1.59.20, family_dims adds offset planes (instance labels)
 - FamilyFormTools.cs family_dims: `planes: [{name, from, mm, param, instance, value | formula}]` adds a reference plane parallel to another, held by a labelled (or locked) dimension; `set` can label with an instance parameter (`instance: true`); `align` takes `plane_name` and unlocks sketch dimensions it can't delete; the listing shows sketch lines with coordinates. Used to give BGA_GRC Panel_No Sill and MR_GRC-Panel an instance Offset so the Mount Row GRC went back out 72.5 after its walls were pushed in. Sheet lesson 44.
 
