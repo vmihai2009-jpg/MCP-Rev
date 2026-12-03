@@ -718,6 +718,9 @@ New folder `photoshop/` with `PHOTOSHOP-LESSONS.md`: how Claude drives Photoshop
 (frames, equal panes, brick seamless to frames, head shadows, angled courses, reveal tone) and the mistakes with
 their rules. It is deliberately kept out of `docs/` so it is not mixed with the Revit lessons. No code, no version bump.
 
+### 2026-12-03: hub 1.58.18, facade_glazing openings / keep_bands, new tool tag_openings
+
+`facade_glazing` (ViewOutTools.cs): `openings` (whole opening incl. frame) and `keep_bands` (keep hand-corrected bands) - lesson 32. New `tag_openings` (ViewMarkupTools.cs): tags untagged windows / glazed doors / curtain panels in plan views, optional `load_families` - lesson 33. Mount Row: facades recounted (front 45.3%, rear 42.2%), keys/B00000/plans updated, Hea01 result unchanged 88.0%; 42 blank Location values filled (W/D + level code) and 45 tags placed on the Hea01 plans. Not saved.
 ### 2026-12-03: hub 1.58.14, view_out_zones independent grid check
 
 `view_out_zones` (ViewOutTools.cs): `verify_grid_mm` samples the room (Revit IsPointInRoom), classes each point by distance to the glazed wall lines and compares with the drawn pieces and areas (lesson 31). Mount Row Hea01: 0 mismatches on all 7 floors at 150 mm, areas within 1 m2. Rear 4F glazing recounted from Mihai's edited regions: 36.1% (rear whole 35.2%); key, B00000 and plans updated. Not saved.

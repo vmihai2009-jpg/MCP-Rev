@@ -412,6 +412,8 @@ namespace BarrGazetas.RevitMcp
                     ("front_offset_mm", S("number", "...and this far in front of it (default 1000)"), false),
                     ("min_pct", S("number", "Pass mark (default 20)"), false),
                     ("from_regions", S("boolean", "Count the bands and glass regions as they are drawn (after a person corrected them) instead of finding them; only the labels are redrawn"), false),
+                    ("openings", S("boolean", "Blue = each window / glazed door / curtain panel's whole opening, frame included (BREEAM 'window/opening'), instead of the glass panes only"), false),
+                    ("keep_bands", S("boolean", "Keep the facade band regions already drawn (hand-corrected), one per level bottom up; redraw only the blue and the labels"), false),
                     ("dry_run", S("boolean", "Do it, report, undo (default true)"), false)),
                 Run = (app, a) =>
                 {
@@ -490,11 +492,26 @@ namespace BarrGazetas.RevitMcp
                                 if (dry) throw new DryRunDone();
                                 return;
                             }
+                            bool keepBands = Args.Bool(a, "keep_bands") == true;
                             var oldBand = frts.FirstOrDefault(x => x.Name == "BG Hea01 Elevation Band");
+                            var keptBands = new List<(double u0, double u1, double z0, double z1)>();
+                            if (keepBands)
+                            {
+                                // the person's hand-corrected bands stay; only the blue and the labels are redrawn
+                                foreach (var r in new FilteredElementCollector(doc, ev.Id).OfClass(typeof(FilledRegion)).Cast<FilledRegion>().Where(r => r.GetTypeId() == tBand.Id))
+                                {
+                                    var b = r.get_BoundingBox(ev);
+                                    var cs = new[] { b.Min, b.Max, new XYZ(b.Min.X, b.Max.Y, b.Min.Z), new XYZ(b.Max.X, b.Min.Y, b.Max.Z) }.Select(p => b.Transform.OfPoint(p)).ToList();
+                                    keptBands.Add((cs.Min(p => p.DotProduct(right)), cs.Max(p => p.DotProduct(right)), cs.Min(p => p.Z), cs.Max(p => p.Z)));
+                                }
+                                keptBands = keptBands.OrderBy(x => x.z0).ToList();
+                                if (keptBands.Count != floors.Count) throw new InvalidOperationException($"keep_bands: {keptBands.Count} band regions in the view but {floors.Count} levels given.");
+                            }
                             var clear = new FilteredElementCollector(doc, ev.Id).WhereElementIsNotElementType().ToElements()
-                                .Where(e => (e is FilledRegion fr && (fr.GetTypeId() == tBand.Id || fr.GetTypeId() == tGlaze.Id || (oldBand != null && fr.GetTypeId() == oldBand.Id))) || (e is TextNote tn && tn.GetTypeId() == text.Id))
+                                .Where(e => (e is FilledRegion fr && ((!keepBands && fr.GetTypeId() == tBand.Id) || fr.GetTypeId() == tGlaze.Id || (oldBand != null && fr.GetTypeId() == oldBand.Id))) || (e is TextNote tn && tn.GetTypeId() == text.Id))
                                 .Select(e => e.Id).ToList();
                             if (clear.Count > 0) doc.Delete(clear);
+                            bool wholeOpenings = Args.Bool(a, "openings") == true;
 
                             // facade line and width: external room boundary segments facing the view, every room on the floors assessed
                             double dFront = double.MinValue, u0 = double.MaxValue, u1 = double.MinValue;
@@ -575,7 +592,9 @@ namespace BarrGazetas.RevitMcp
                                 if (pu1 - pu0 < dmax - dmin) continue;
                                 // blue = the glass itself, pane by pane (the element's outline overshot: frames, thresholds and tracks below the
                                 // floor, sliding-door rails); an element with no glass material keeps its outline
-                                var panes = GlassBoxes(doc, e);
+                                // openings: true = the whole opening, frame included (BREEAM's "window/opening"); clipped to the band later,
+                                // so thresholds and tracks below the floor fall away (Mihai 03.12.26: panes only read 34% on Mount Row 1F)
+                                var panes = wholeOpenings ? new List<BoundingBoxXYZ>() : GlassBoxes(doc, e);
                                 if (panes.Count == 0) { cands.Add((pu0, pu1, pts.Min(p => p.Z), pts.Max(p => p.Z), what, dmin, dmax)); continue; }
                                 foreach (var g in panes)
                                 {
@@ -598,33 +617,40 @@ namespace BarrGazetas.RevitMcp
                                 var lv = floors[f];
                                 var next = f + 1 < floors.Count ? floors[f + 1] : (topLevel ?? allLevels.FirstOrDefault(l => l.Elevation > lv.Elevation + 1));
                                 if (next == null) { notes.Add($"{lv.Name}: no level above"); continue; }
-                                double za = lv.Elevation + dz, zb = next.Elevation + dz; zTop = Math.Max(zTop, zb);
+                                double za = lv.Elevation + dz, zb = next.Elevation + dz;
+                                double bu0 = u0, bu1 = u1;
+                                if (keepBands) { (bu0, bu1, za, zb) = keptBands[f]; }
+                                zTop = Math.Max(zTop, zb);
                                 double fFront = floorFront.TryGetValue(lv.Id.Value, out var lf) ? lf : dFront;
                                 var onFace = cands.Where(c => c.dmax >= fFront - setback && c.dmin <= fFront + front).ToList();
-                                var rects = onFace.Where(c => c.u1 > u0 && c.u0 < u1 && c.z1 > za && c.z0 < zb)
-                                    .Select(c => (Math.Max(c.u0, u0), Math.Min(c.u1, u1), Math.Max(c.z0, za), Math.Min(c.z1, zb))).Where(r => r.Item2 - r.Item1 > 25 / Mm && r.Item4 - r.Item3 > 25 / Mm).ToList();
-                                double fa = (u1 - u0) * (zb - za), ga = UnionArea(rects);
+                                var rects = onFace.Where(c => c.u1 > bu0 && c.u0 < bu1 && c.z1 > za && c.z0 < zb)
+                                    .Select(c => (Math.Max(c.u0, bu0), Math.Min(c.u1, bu1), Math.Max(c.z0, za), Math.Min(c.z1, zb))).Where(r => r.Item2 - r.Item1 > 25 / Mm && r.Item4 - r.Item3 > 25 / Mm).ToList();
+                                double fa = (bu1 - bu0) * (zb - za), ga = UnionArea(rects);
                                 totF += fa; totG += ga;
-                                var band = FilledRegion.Create(doc, tBand.Id, ev.Id, new List<CurveLoop> { Box(u0, u1, za, zb) });
-                                if (FilledRegion.IsValidLineStyleIdForFilledRegion(doc, bandLine.Id)) band.SetLineStyleId(bandLine.Id);
-                                ev.SetElementOverrides(band.Id, new OverrideGraphicSettings().SetSurfaceTransparency(100));
+                                if (!keepBands)
+                                {
+                                    var band = FilledRegion.Create(doc, tBand.Id, ev.Id, new List<CurveLoop> { Box(u0, u1, za, zb) });
+                                    if (FilledRegion.IsValidLineStyleIdForFilledRegion(doc, bandLine.Id)) band.SetLineStyleId(bandLine.Id);
+                                    ev.SetElementOverrides(band.Id, new OverrideGraphicSettings().SetSurfaceTransparency(100));
+                                }
                                 foreach (var r in rects)
                                 {
                                     var bl = FilledRegion.Create(doc, tGlaze.Id, ev.Id, new List<CurveLoop> { Box(r.Item1, r.Item2, r.Item3, r.Item4) });
                                     ev.SetElementOverrides(bl.Id, new OverrideGraphicSettings().SetSurfaceTransparency(50));
                                 }
                                 double pct = fa > 0 ? 100 * ga / fa : 0;
-                                TextNote.Create(doc, ev.Id, Pt((u0 + u1) / 2, (za + zb) / 2), $"{lv.Name}\nfacade {fa * ft2:0.0} m² / glass {ga * ft2:0.0} m²\n= {pct:0}% - {(pct >= minPct ? "PASS" : "FAIL")}",
+                                string gw = wholeOpenings ? "openings" : "glass";
+                                TextNote.Create(doc, ev.Id, Pt((bu0 + bu1) / 2, (za + zb) / 2), $"{lv.Name}\nfacade {fa * ft2:0.0} m² / {gw} {ga * ft2:0.0} m²\n= {pct:0}% - {(pct >= minPct ? "PASS" : "FAIL")}",
                                     new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
                                 rows.Add(new JsonObject
                                 {
-                                    ["floor"] = lv.Name, ["to_level"] = next.Name, ["width_m"] = Math.Round((u1 - u0) * Mm / 1000, 2), ["height_m"] = Math.Round((zb - za) * Mm / 1000, 2),
+                                    ["floor"] = lv.Name, ["to_level"] = next.Name, ["width_m"] = Math.Round((bu1 - bu0) * Mm / 1000, 2), ["height_m"] = Math.Round((zb - za) * Mm / 1000, 2),
                                     ["facade_m2"] = Math.Round(fa * ft2, 2), ["glass_m2"] = Math.Round(ga * ft2, 2), ["pct"] = Math.Round(pct, 1), ["pass"] = pct >= minPct,
                                     ["openings"] = onFace.Count(c => c.u1 > u0 && c.u0 < u1 && c.z1 > za && c.z0 < zb),
                                 });
                             }
                             double tp = totF > 0 ? 100 * totG / totF : 0;
-                            TextNote.Create(doc, ev.Id, Pt((u0 + u1) / 2, zTop + 1500 / Mm), $"WHOLE FACADE: facade {totF * ft2:0.0} m² / glass {totG * ft2:0.0} m² = {tp:0}% - {(tp >= minPct ? "PASS" : "FAIL")} (≥{minPct:0}%)",
+                            TextNote.Create(doc, ev.Id, Pt((u0 + u1) / 2, zTop + 1500 / Mm), $"WHOLE FACADE: facade {totF * ft2:0.0} m² / {(wholeOpenings ? "openings" : "glass")} {totG * ft2:0.0} m² = {tp:0}% - {(tp >= minPct ? "PASS" : "FAIL")} (≥{minPct:0}%)",
                                 new TextNoteOptions(text.Id) { HorizontalAlignment = HorizontalTextAlignment.Center });
                             if (dry) throw new DryRunDone();
                         });

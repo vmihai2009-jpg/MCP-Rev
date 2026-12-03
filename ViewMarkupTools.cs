@@ -242,6 +242,108 @@ namespace BarrGazetas.RevitMcp
 
         public static IEnumerable<RevitTool> ViewMarkup()
         {
+            // 1.58.15: tag_openings. Mihai on the Hea01 plans: "you didn't tag these" (the rear GEALAN sliding doors that make the rear
+            // facade pass had no tag while the Mount Row windows did). Tags every window / door / curtain panel in a view that has no tag
+            // yet, with the tag type the view already uses most for that category (so it reads like the rest of the drawing), placed
+            // outside the opening on its facing side. glazed_only skips solid doors. Only view annotation is added.
+            yield return new RevitTool
+            {
+                Name = "tag_openings",
+                Write = true,
+                Description = "Tag the windows / doors / curtain panels in plan views that have no tag yet. Tag type per category = the one the view already uses most (or tag_types {category: \"Family: Type\"}). " +
+                              "Placed offset_mm (default 600) outside the opening along its facing, horizontal, no leader. glazed_only (default true) skips doors without glass. element_ids limits it. Reports each tag with the element's Location/Mark. dry_run (default true). One undo step. Does not save.",
+                InputSchema = Schema(
+                    ("view_ids", Arr("integer", "Plan views to tag"), true),
+                    ("categories", Arr("string", "Windows, Doors, Curtain Panels (default Windows, Doors)"), false),
+                    ("element_ids", Arr("integer", "Only these elements"), false),
+                    ("tag_types", Obj("{ category: \"Family: Type\" } to force a tag type"), false),
+                    ("offset_mm", S("number", "Distance outside the opening (default 600)"), false),
+                    ("load_families", Arr("string", "Tag family files (.rfa) to load first, e.g. the BG curtain panel tag"), false),
+                    ("glazed_only", S("boolean", "Skip doors with no glass (default true)"), false),
+                    ("dry_run", S("boolean", "Do it, report, undo (default true)"), false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    bool dry = Args.Bool(a, "dry_run") ?? true, glazedOnly = Args.Bool(a, "glazed_only") ?? true;
+                    double off = (Args.Dbl(a, "offset_mm") ?? 600) / Mm;
+                    var only = new HashSet<long>(Args.Numbers(a, "element_ids").Select(d => (long)d));
+                    var catNames = (a?["categories"] as JsonArray)?.Select(x => x?.ToString()).Where(x => x != null).ToList() ?? new List<string> { "Windows", "Doors" };
+                    var cats = catNames.Select(n => n.Replace(" ", "").ToLowerInvariant() switch
+                    {
+                        "windows" => BuiltInCategory.OST_Windows, "doors" => BuiltInCategory.OST_Doors, "curtainpanels" => BuiltInCategory.OST_CurtainWallPanels,
+                        _ => throw new ArgumentException($"Unknown category \"{n}\": Windows, Doors or Curtain Panels.")
+                    }).ToList();
+                    var tagCat = new Dictionary<BuiltInCategory, BuiltInCategory> { [BuiltInCategory.OST_Windows] = BuiltInCategory.OST_WindowTags, [BuiltInCategory.OST_Doors] = BuiltInCategory.OST_DoorTags, [BuiltInCategory.OST_CurtainWallPanels] = BuiltInCategory.OST_CurtainWallPanelTags };
+                    var forced = (a?["tag_types"] as JsonObject)?.ToDictionary(kv => kv.Key.Replace(" ", "").ToLowerInvariant(), kv => kv.Value?.ToString()) ?? new Dictionary<string, string>();
+                    var rows = new JsonArray(); var fails = new List<string>(); int made = 0;
+                    List<string> revit = null;
+                    try
+                    {
+                        revit = BuildTools.Tx.Run(doc, "MCP: tag openings", () =>
+                        {
+                            // a tag family the model lacks (Mount Row had no curtain panel tag): load it from a file first
+                            foreach (var path in Args.Strings(a, "load_families"))
+                            {
+                                if (!System.IO.File.Exists(path)) { fails.Add($"{path}: no such file"); continue; }
+                                if (!doc.LoadFamily(path, new Overwrite(), out Family fam)) fails.Add($"{System.IO.Path.GetFileName(path)}: already loaded or refused (kept the model's copy)");
+                                else rows.Add(new JsonObject { ["loaded_family"] = fam.Name, ["types"] = new JsonArray(fam.GetFamilySymbolIds().Select(i => (JsonNode)doc.GetElement(i).Name).ToArray()) });
+                            }
+                            foreach (var vid in Args.Numbers(a, "view_ids").Select(d => new ElementId((long)d)))
+                            {
+                                if (!(doc.GetElement(vid) is ViewPlan view)) { fails.Add($"{vid.Value}: not a plan view"); continue; }
+                                var tags = new FilteredElementCollector(doc, view.Id).OfClass(typeof(IndependentTag)).Cast<IndependentTag>().ToList();
+                                var tagged = new HashSet<long>(tags.SelectMany(t => t.GetTaggedLocalElementIds()).Select(i => i.Value));
+                                foreach (var cat in cats)
+                                {
+                                    // the tag type: forced, else the one this view uses most for the category
+                                    ElementId typeId = null;
+                                    string key = cat == BuiltInCategory.OST_Windows ? "windows" : cat == BuiltInCategory.OST_Doors ? "doors" : "curtainpanels";
+                                    var typesOfCat = new FilteredElementCollector(doc).OfCategory(tagCat[cat]).WhereElementIsElementType().Cast<FamilySymbol>().ToList();
+                                    if (forced.TryGetValue(key, out var fname) && fname != null)
+                                        typeId = typesOfCat.FirstOrDefault(t => $"{t.FamilyName}: {t.Name}".Equals(fname, StringComparison.OrdinalIgnoreCase) || t.Name.Equals(fname, StringComparison.OrdinalIgnoreCase))?.Id;
+                                    typeId ??= tags.Where(t => t.Category?.Id.Value == (long)tagCat[cat]).GroupBy(t => t.GetTypeId()).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key;
+                                    typeId ??= typesOfCat.FirstOrDefault()?.Id;
+                                    if (typeId == null) { fails.Add($"{view.Name}: no {tagCat[cat]} type loaded"); continue; }
+                                    var tsym = doc.GetElement(typeId) as FamilySymbol;
+                                    foreach (var e in new FilteredElementCollector(doc, view.Id).OfCategory(cat).WhereElementIsNotElementType().OfType<FamilyInstance>().ToList())
+                                    {
+                                        if (only.Count > 0 && !only.Contains(e.Id.Value)) continue;
+                                        if (tagged.Contains(e.Id.Value)) continue;
+                                        string all = $"{e.Symbol?.FamilyName} {e.Name}";
+                                        if (Rooflight.IsMatch(all)) continue; // rooflights give no view out and are not on the facade
+                                        if (glazedOnly && cat == BuiltInCategory.OST_Doors && !System.Text.RegularExpressions.Regex.IsMatch(all, "glass|glaz|vision|slid", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && GlassBoxes(doc, e).Count == 0) continue;
+                                        XYZ at = (e.Location as LocationPoint)?.Point;
+                                        if (at == null && e.get_BoundingBox(view) is BoundingBoxXYZ bb) at = (bb.Min + bb.Max) / 2;
+                                        if (at == null) continue;
+                                        var face = e.FacingOrientation; if (face == null || face.IsZeroLength()) face = XYZ.BasisY;
+                                        // put the tag outside: of the two sides, the one with no room (or the facing side)
+                                        var p1 = at + new XYZ(face.X, face.Y, 0).Normalize() * off; var p2 = at - new XYZ(face.X, face.Y, 0).Normalize() * off;
+                                        var probe = new XYZ(0, 0, view.GenLevel?.Elevation + 1000 / Mm ?? at.Z);
+                                        bool r1 = doc.GetRoomAtPoint(new XYZ(p1.X, p1.Y, probe.Z)) != null, r2 = doc.GetRoomAtPoint(new XYZ(p2.X, p2.Y, probe.Z)) != null;
+                                        var pt = (!r1 || r2) ? p1 : p2; if (r1 && !r2) pt = p2;
+                                        try
+                                        {
+                                            var tag = IndependentTag.Create(doc, typeId, view.Id, new Autodesk.Revit.DB.Reference(e), false, TagOrientation.Horizontal, new XYZ(pt.X, pt.Y, at.Z));
+                                            made++; tagged.Add(e.Id.Value);
+                                            rows.Add(new JsonObject
+                                            {
+                                                ["view"] = view.Name, ["element_id"] = e.Id.Value, ["what"] = all.Trim(), ["tag_id"] = tag.Id.Value, ["tag_type"] = $"{tsym?.FamilyName}: {tsym?.Name}",
+                                                ["location"] = e.LookupParameter("Location")?.AsString() ?? "", ["mark"] = e.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString() ?? "",
+                                                ["tag_text"] = tag.TagText,
+                                            });
+                                        }
+                                        catch (Exception ex) { fails.Add($"{view.Name} {e.Id.Value}: {ex.Message}"); }
+                                    }
+                                }
+                            }
+                            if (dry) throw new DryRunDone();
+                        });
+                    }
+                    catch (DryRunDone) { }
+                    return new { dry_run = dry, tagged = made, tags = rows, failed = fails.Take(30).ToList(), revit, undo = dry ? "Nothing changed (dry run)." : "One undo step in Revit. Not saved." };
+                }
+            };
+
             // 1.49.0: sheet_duplicate. A working set of sheets from an issued series (e.g. the proposed GAs into a sketch series for an
             // assessor's mark-up): each sheet duplicated with its views AND detailing, the views always independent (never dependent),
             // then renamed and given the sketch series' parameters, so the issued series is never touched.
