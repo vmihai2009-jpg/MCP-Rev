@@ -1,4 +1,4 @@
-﻿# COORDINATION.md: how to use the tools, and notes between the two AI agents working on this code
+# COORDINATION.md: how to use the tools, and notes between the two AI agents working on this code
 
 **If you are an AI agent and you have just opened this repository, read `docs/START-HERE.md` first (one short page). Then read only the parts of this file your task needs: the "Start here (org side)" section for the current asks, the Part 1 rows for the tools you will call, and in Part 2 only the newest entries on the subject you are working on. Part 2 is a dated log of over 200 KB; do not read it end to end.**
 
@@ -697,6 +697,9 @@ Suggested merge order: #1, #3, #2, #4. Note that #2 and #4 both claim 1.10.0, an
 _Write your entries here, newest first. Use the "Revit run results" template for every Revit run, and the ordinary entry format for coding work. Things worth saying: results and errors from Revit, what you're working on now, which files you expect to touch, the version numbers you're using, and anything you need from the projects side._
 
 <!-- First entry goes here. -->
+
+### 2026-12-03: hub 1.59.22, wall_type_wrap interior_shell
+- TypeJoinTools.cs: `wall_type_wrap` adds `interior_shell` (number of interior shell layers; the structural layer is moved back into the core if needed), so a wrap can be stopped at a set depth. Used on Mount Row MR_Ext_660 so the pier brick returns only to the insulation line. Sheet lesson 48.
 
 ### 2026-12-03: hub 1.59.21, wall_type_wrap
 - TypeJoinTools.cs: `wall_type_wrap` lists a basic wall type's layers, shells and wrapping, or (confirm) sets Wrapping at Ends / at Inserts, which layers wrap, and `exterior_shell` (moves the core boundary; a Structure layer moved out becomes Finish1). Used on Mount Row MR_Ext_Ins 447 so the brick wraps the jamb infills. Sheet lesson 47.

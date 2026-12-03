@@ -144,6 +144,7 @@ namespace BarrGazetas.RevitMcp
                     ("at_inserts", S("string", "none | exterior | interior | both"), false),
                     ("wraps", Arr("integer", "Layer indexes (0 = outermost) that wrap"), false),
                     ("exterior_shell", S("integer", "Number of outer layers to put outside the core"), false),
+                    ("interior_shell", S("integer", "Number of inner layers to put outside the core (a wrap returns to the far side of the core)"), false),
                     ("confirm", S("boolean", "true to change"), false)),
                 Run = (app, a) =>
                 {
@@ -188,6 +189,16 @@ namespace BarrGazetas.RevitMcp
                                 if (cs.GetLayerFunction(i) == MaterialFunctionAssignment.Structure) { cs.SetLayerFunction(i, MaterialFunctionAssignment.Finish1); notes.Add($"layer {i}: Structure -> Finish1"); }
                             cs.SetNumberOfShellLayers(ShellLayerType.Exterior, (int)sh);
                             if (cs.StructuralMaterialIndex < sh) { int s = Enumerable.Range((int)sh, n - (int)sh).FirstOrDefault(i => cs.GetLayerFunction(i) == MaterialFunctionAssignment.Structure); cs.StructuralMaterialIndex = s; }
+                        }
+                        // 1.59.22: the inner n layers outside the core. A wrap runs round the end to the far side of the core,
+                        // so this sets how deep an exterior wrap returns (e.g. brick returning only to the back of the insulation).
+                        if (Args.Long(a, "interior_shell") is long ish)
+                        {
+                            int ext = cs.GetNumberOfShellLayers(ShellLayerType.Exterior);
+                            if (ext + ish >= n) throw new ArgumentException($"interior_shell {ish} leaves no core ({n} layers, {ext} in the exterior shell).");
+                            cs.SetNumberOfShellLayers(ShellLayerType.Interior, (int)ish);
+                            int lastCore = n - (int)ish - 1;
+                            if (cs.StructuralMaterialIndex > lastCore || cs.StructuralMaterialIndex < ext) cs.StructuralMaterialIndex = ext;
                         }
                         if (a?["wraps"] is JsonArray wr)
                         {
