@@ -430,6 +430,7 @@ namespace BarrGazetas.RevitMcp
                     ("offset_mm", S("number", "Push room outlines inward by this much (negative = outward), so a dashed line does not sit on the wall line (default 0)"), false),
                     ("region_type", S("string", "Filled region type (default \"BG Outline Only\")"), false),
                     ("transparent", S("boolean", "Make region_type show no fill, even if it exists (default true)"), false),
+                    ("material", S("string", "Copy this material's cut patterns and colours into region_type (made or updated), masking on, transparent off: a detail patch that reads as that material (e.g. \"Brick Orange\", \"BGA_Rigid_Insulation\")"), false),
                     ("line_style", S("string", "Boundary line style (default \"BG Red Dashed\")"), false),
                     ("color", Arr("integer", "Line colour [r, g, b] when the style is made (default [255, 0, 0])"), false),
                     ("line_pattern", S("string", "Line pattern name when the style is made (default \"Dash\")"), false),
@@ -459,7 +460,8 @@ namespace BarrGazetas.RevitMcp
                     var rgb = Args.Numbers(a, "color"); if (rgb.Count != 3) rgb = new List<double> { 255, 0, 0 };
                     int weight = Math.Max(1, Math.Min(16, Args.Int(a, "line_weight", 5)));
                     string label = Args.Str(a, "label");
-                    bool replace = Args.Bool(a, "replace") ?? false, transparent = Args.Bool(a, "transparent") ?? true;
+                    string matName = Args.Str(a, "material");
+                    bool replace = Args.Bool(a, "replace") ?? false, transparent = matName == null && (Args.Bool(a, "transparent") ?? true);
                     double minHole = Args.Dbl(a, "min_hole_m2") ?? 1.5;
                     double jogDepth = (Args.Dbl(a, "jog_depth_mm") ?? 600) / Mm, jogWidth = (Args.Dbl(a, "jog_width_mm") ?? 1200) / Mm;
                     bool showPoints = Args.Bool(a, "show_points") ?? false;
@@ -490,7 +492,17 @@ namespace BarrGazetas.RevitMcp
                                 if (types.Count == 0) throw new InvalidOperationException("The project has no filled region type to copy.");
                                 frt = (FilledRegionType)types[0].Duplicate(typeName); typeMade = true;
                             }
-                            if (typeMade || transparent)
+                            if (matName != null)
+                            {
+                                // a detail patch that reads as the material it stands for: the material's own cut patterns and colours
+                                var mat = new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>().FirstOrDefault(m => m.Name.Equals(matName, cmp))
+                                          ?? throw new ArgumentException($"No material \"{matName}\".");
+                                frt.ForegroundPatternId = mat.CutForegroundPatternId; frt.ForegroundPatternColor = mat.CutForegroundPatternColor;
+                                frt.BackgroundPatternId = mat.CutBackgroundPatternId; frt.BackgroundPatternColor = mat.CutBackgroundPatternColor;
+                                frt.IsMasking = true;
+                                notesOut.Add($"\"{frt.Name}\" set from material \"{mat.Name}\" cut patterns, masking.");
+                            }
+                            else if (typeMade || transparent)
                             {
                                 frt.ForegroundPatternId = ElementId.InvalidElementId;
                                 frt.BackgroundPatternId = ElementId.InvalidElementId;
@@ -500,6 +512,13 @@ namespace BarrGazetas.RevitMcp
                             // boundary line style: a Lines subcategory
                             var lines = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines);
                             Category sub = lines.SubCategories.Cast<Category>().FirstOrDefault(c => c.Name.Equals(styleName, cmp));
+                            // built-in styles such as <Invisible lines> are not Lines subcategories by name: look among the styles a filled region accepts
+                            GraphicsStyle builtIn = sub != null ? null : FilledRegion.GetValidLineStyleIdsForFilledRegion(doc)
+                                .Select(id => doc.GetElement(id) as GraphicsStyle).FirstOrDefault(g => g != null && g.Name.Equals(styleName, cmp));
+                            if (builtIn != null) sub = builtIn.GraphicsStyleCategory;
+                            else if (sub == null && styleName.IndexOfAny("\\:{}[]|;<>?`~".ToCharArray()) >= 0)
+                                throw new ArgumentException($"No line style \"{styleName}\", and a new one cannot have that name. Valid: " +
+                                    string.Join(", ", FilledRegion.GetValidLineStyleIdsForFilledRegion(doc).Select(id => doc.GetElement(id)?.Name).Where(x => x != null).Take(40)));
                             if (sub == null)
                             {
                                 sub = doc.Settings.Categories.NewSubcategory(lines, styleName); styleMade = true;
@@ -513,7 +532,7 @@ namespace BarrGazetas.RevitMcp
                             }
                             else notesOut.Add($"Line style \"{styleName}\" exists: used as it is (colour, pattern, weight unchanged).");
                             doc.Regenerate();
-                            var gs = sub.GetGraphicsStyle(GraphicsStyleType.Projection);
+                            var gs = builtIn ?? sub.GetGraphicsStyle(GraphicsStyleType.Projection);
 
                             void Make(IList<CurveLoop> loops, string what, double areaM2)
                             {

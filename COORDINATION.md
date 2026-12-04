@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-04: hub 1.59.23-24, filled_region material patches
+- ViewMarkupTools.cs filled_region: `material` copies a material's cut foreground/background patterns and colours into region_type (made or updated), masking on, transparency override off. line_style now also finds built-in styles such as `<Invisible lines>` among the valid filled-region line styles, and refuses to create a style whose name Revit forbids (it used to try and fail). Sheet lesson 49.
+
 ### 2026-12-03: hub 1.59.22, wall_type_wrap interior_shell
 - TypeJoinTools.cs: `wall_type_wrap` adds `interior_shell` (number of interior shell layers; the structural layer is moved back into the core if needed), so a wrap can be stopped at a set depth. Used on Mount Row MR_Ext_660 so the pier brick returns only to the insulation line. Sheet lesson 48.
 
