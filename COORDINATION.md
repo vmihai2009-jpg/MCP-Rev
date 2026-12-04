@@ -698,6 +698,9 @@ _Write your entries here, newest first. Use the "Revit run results" template for
 
 <!-- First entry goes here. -->
 
+### 2026-12-04: hub 1.59.25, family_forms materials
+- FamilyFormTools.cs family_forms: the listing shows each form's material and the family parameter it is tied to; `materials: [{id, param, subcategory}]` (confirm) ties a form's Material to a family parameter and/or sets its subcategory, then reloads the family. Sheet lesson 50.
+
 ### 2026-12-04: hub 1.59.23-24, filled_region material patches
 - ViewMarkupTools.cs filled_region: `material` copies a material's cut foreground/background patterns and colours into region_type (made or updated), masking on, transparency override off. line_style now also finds built-in styles such as `<Invisible lines>` among the valid filled-region line styles, and refuses to create a style whose name Revit forbids (it used to try and fail). Sheet lesson 49.
 

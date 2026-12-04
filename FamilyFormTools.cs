@@ -30,6 +30,7 @@ namespace BarrGazetas.RevitMcp
                 InputSchema = Schema(
                     ("family", S("string", "Family name (exact)"), true),
                     ("delete", Arr("integer", "Form ids (from the list) to remove"), false),
+                    ("materials", Arr("object", "[{id, param, subcategory}]: tie a form's Material to a family parameter (e.g. \"Clear Glass Material\") and/or set its subcategory (e.g. \"Glass\")"), false),
                     ("confirm", S("boolean", "true to delete and reload"), false)),
                 Run = (app, a) =>
                 {
@@ -47,9 +48,13 @@ namespace BarrGazetas.RevitMcp
                         {
                             var bb = g.get_BoundingBox(null);
                             int? loops = g is Extrusion ex ? ex.Sketch?.Profile?.Size : null;
+                            var mp = g.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM);
+                            string matName = mp == null ? null : (fdoc.GetElement(mp.AsElementId()) as Material)?.Name ?? "<By Category>";
+                            string matParam = null; try { matParam = mp == null ? null : fdoc.FamilyManager.GetAssociatedFamilyParameter(mp)?.Definition?.Name; } catch { }
                             return new
                             {
                                 id = g.Id.Value, kind = g.GetType().Name, sub = g.Subcategory?.Name, solid = g.IsSolid, visible = g.IsSolid ? (bool?)g.Visible : null, loops,
+                                material = matName, material_param = matParam,
                                 size = bb == null ? null : new[] { Math.Round((bb.Max.X - bb.Min.X) * Mm), Math.Round((bb.Max.Y - bb.Min.Y) * Mm), Math.Round((bb.Max.Z - bb.Min.Z) * Mm) },
                                 at = bb == null ? null : new[] { Math.Round((bb.Max.X + bb.Min.X) / 2 * Mm), Math.Round((bb.Max.Y + bb.Min.Y) / 2 * Mm), Math.Round((bb.Max.Z + bb.Min.Z) / 2 * Mm) },
                                 delete = del.Contains(g.Id.Value),
@@ -57,19 +62,41 @@ namespace BarrGazetas.RevitMcp
                         }
                         var forms = new FilteredElementCollector(fdoc).OfClass(typeof(GenericForm)).Cast<GenericForm>().ToList();
                         var list = forms.Select(Describe).ToList();
-                        var unknown = del.Where(id => forms.All(f => f.Id.Value != id)).ToList();
-                        if (!confirm || del.Count == 0)
-                            return new { family = fam.Name, instances, forms = list, unknownIds = unknown, next = del.Count == 0 ? "Give delete: [ids] and confirm: true to remove forms." : $"confirm: true deletes {del.Count - unknown.Count} form(s) and reloads: {instances} instance(s) change." };
+                        var mats = ((a?["materials"] as JsonArray) ?? new JsonArray()).OfType<JsonObject>()
+                            .Select(o => (id: Args.Long(o, "id") ?? 0, param: Args.Str(o, "param"), subcategory: Args.Str(o, "subcategory"))).ToList();
+                        var unknown = del.Concat(mats.Select(m => m.id)).Where(id => forms.All(f => f.Id.Value != id)).Distinct().ToList();
+                        if (!confirm || (del.Count == 0 && mats.Count == 0))
+                            return new { family = fam.Name, instances, forms = list, unknownIds = unknown, next = del.Count == 0 && mats.Count == 0 ? "Give delete: [ids] or materials: [{id, param}] and confirm: true." : $"confirm: true changes the family and reloads: {instances} instance(s) change." };
                         if (unknown.Count > 0) throw new ArgumentException("Not forms of this family: " + string.Join(", ", unknown));
                         int keptCount = forms.Count - del.Count;
-                        using (var t = new Transaction(fdoc, "MCP: delete family forms"))
+                        var changed = new List<string>();
+                        using (var t = new Transaction(fdoc, "MCP: change family forms"))
                         {
                             t.Start();
-                            fdoc.Delete(del.Select(id => new ElementId(id)).ToList());
+                            foreach (var m in mats)
+                            {
+                                var g = (GenericForm)fdoc.GetElement(new ElementId(m.id));
+                                if (m.param != null)
+                                {
+                                    var fp = fdoc.FamilyManager.Parameters.Cast<FamilyParameter>().FirstOrDefault(p => p.Definition.Name.Equals(m.param, StringComparison.OrdinalIgnoreCase))
+                                             ?? throw new ArgumentException($"No family parameter \"{m.param}\".");
+                                    var mp = g.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM) ?? throw new ArgumentException($"Form {m.id} has no Material parameter.");
+                                    fdoc.FamilyManager.AssociateElementParameterToFamilyParameter(mp, fp);
+                                    changed.Add($"{m.id}: material -> {fp.Definition.Name}");
+                                }
+                                if (m.subcategory != null)
+                                {
+                                    var cat = g.Category ?? fdoc.OwnerFamily.FamilyCategory;
+                                    var sc = fdoc.OwnerFamily.FamilyCategory.SubCategories.Cast<Category>().FirstOrDefault(c => c.Name.Equals(m.subcategory, StringComparison.OrdinalIgnoreCase))
+                                             ?? throw new ArgumentException($"No subcategory \"{m.subcategory}\" in {fdoc.OwnerFamily.FamilyCategory.Name}.");
+                                    g.Subcategory = sc; changed.Add($"{m.id}: subcategory -> {sc.Name}");
+                                }
+                            }
+                            if (del.Count > 0) fdoc.Delete(del.Select(id => new ElementId(id)).ToList());
                             t.Commit();
                         }
                         var loaded = fdoc.LoadFamily(doc, new KeepValues());
-                        return new { family = famName, deleted = del.Count, reloaded = loaded != null, instances, kept = keptCount, undo = "One undo step in Revit (the reload)." };
+                        return new { family = famName, deleted = del.Count, changed, reloaded = loaded != null, instances, kept = keptCount, undo = "One undo step in Revit (the reload)." };
                     }
                     finally { fdoc.Close(false); }
                 }
