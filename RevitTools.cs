@@ -729,7 +729,22 @@ namespace BarrGazetas.RevitMcp
                     try { if (p.SetValueString(value)) return true; } catch { }
                     return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && p.Set(d);
                 case StorageType.ElementId:
-                    return long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) && p.Set(new ElementId(id));
+                    if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long id)) return p.Set(new ElementId(id));
+                    {
+                        // a name: look among elements of the current value's class first, then fill patterns, materials, line patterns, levels
+                        var doc = p.Element.Document;
+                        var classes = new List<Type>();
+                        if (doc.GetElement(p.AsElementId()) is Element cur) classes.Add(cur.GetType());
+                        classes.AddRange(new[] { typeof(FillPatternElement), typeof(Material), typeof(LinePatternElement), typeof(Level) });
+                        foreach (var c in classes.Distinct())
+                        {
+                            var hits = new FilteredElementCollector(doc).OfClass(c).Where(e => e.Name.Equals(value, StringComparison.OrdinalIgnoreCase)).ToList();
+                            // a fill pattern name exists as drafting and model: a drafting one first (coarse fills, cut patterns)
+                            var hit = hits.OrderBy(e => e is FillPatternElement fp && fp.GetFillPattern().Target != FillPatternTarget.Drafting ? 1 : 0).FirstOrDefault();
+                            if (hit != null) { try { if (p.Set(hit.Id)) return true; } catch { } }
+                        }
+                        return false;
+                    }
                 default: return false;
             }
         }
