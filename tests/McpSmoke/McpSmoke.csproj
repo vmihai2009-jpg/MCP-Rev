@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <PackageReference Include="ACadSharp" Version="3.8.0" />
+    <PackageReference Include="PdfPig" Version="0.1.13" />
   </ItemGroup>
 
 </Project>

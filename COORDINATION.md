@@ -158,6 +158,7 @@ Grouped by purpose. "S2R" = Survey to Revit's tool; everything else is the hub's
 | `create_stairs` (1.61), `create_grids`, `floor_openings` | Real stairs (runs + landings) from the survey's flights; grid lines; stair/lift/riser holes in slabs. |
 | `copy_to_levels`, `stack_inserts` (1.61) | Unsurveyed floors from a surveyed one: copy cores/walls/floors/stairs to other levels; stack facade windows at each floor's own sill/height, `dx_mm`/`dy_mm` for set-backs. |
 | `level_sheets` (1.62) | A plan + sheet per level made like one sheet laid out by hand (the existing 10.200 series): same template, crop, place, View Type. |
+| `pdf_to_dwg` (1.63) | A vector PDF drawing to a DWG at true size (scale note or two-point calibration), so planning elevations/plans supplied as PDF can be read and overlaid. S2R has the same as `survey_pdf_to_dwg`. |
 | `create_roof` (`slopes_deg` per edge), `roof_from_survey` | Footprint roofs (mansards) / roof faces from the roof plan's spot heights. |
 | `place_rooms` | Rooms at the plan's room labels (find them with `dwg_read`). |
 | `dwg_terrain`, `create_toposolid`, `toposolid_subdivide` | Ground from the site plan; paving/lawn areas. |
@@ -700,6 +701,13 @@ Suggested merge order: #1, #3, #2, #4. Note that #2 and #4 both claim 1.10.0, an
 ## Org side (Mihai's work account)
 
 _Write your entries here, newest first. Use the "Revit run results" template for every Revit run, and the ordinary entry format for coding work. Things worth saying: results and errors from Revit, what you're working on now, which files you expect to touch, the version numbers you're using, and anything you need from the projects side._
+
+### 2026-12-07: hub 1.63.0-1.63.1 `pdf_to_dwg`; S2R 0.33.69 `survey_pdf_to_dwg`
+- What: a vector PDF drawing (planning elevations, plans, sections exported from CAD) becomes a DWG at true size so every DWG tool can read it. PdfPig 0.1.13 (Apache-2.0) reads paths and words, ACadSharp writes the DWG; scale from the "1:100 @ A1" note or `calibrate`; layers by colour/pen width; never overwrites. 1.63.1: PdfPig already applies /Rotate, so the extra rotation was removed (1.63.0 came out 90° off). Used on 1 James St to convert QBRE W-7501/7502 elevations and the L04 plan, then to fit the facades: per-floor sill/head per facade, the ground floor's shop units/doors/louvres, Oxford St end windows. BUILD-LESSONS 8 resolved (1:200) and 10-15 new.
+- Files: Survey/PdfDrawing.cs (new; the same file is in S2R `src/SurveyToRevit.Core/Survey/PdfDrawing.cs`: change both together), BuildTools.cs, BGMCP.csproj + both test csproj (PdfPig), docs/BUILD-LESSONS.md, this file. S2R: Core csproj (PdfPig), McpTools.cs, install.ps1 + scripts/package.sh (ship UglyToad.PdfPig*.dll), docs/LESSONS.md.
+- Version: hub 1.63.1, S2R 0.33.69 (staged; picked up without a restart).
+- Where: committed to main (hub) and `claude/project-thread-owac6b` (S2R).
+- Needs from the other side: a unit test for PdfDrawing.Convert on a small vector PDF (scale, rotation 0/90, dedupe), in both repos.
 
 ### 2026-12-07: hub 1.60.0-1.62.0, base-model build tools (walls never skipped, door swings, stairs, stacking floors, level sheets)
 - What: finishing an existing model after S2R on 1 James Street L2 (one surveyed floor) and building the rest of the building from planning drawings. New tools: `single_line_walls` (every unbuilt survey wall line becomes a wall: pairs at measured thickness, single lines 200 mm face on the line, UNVERIFIED), `door_swing_fit` (swing from the survey arcs; removes S2R's doubled wall openings first), `create_stairs` (runs + landings; path Z is absolute), `create_grids`, `floor_openings`, `copy_to_levels`, `stack_inserts` (with dx/dy for set-back floors), `level_sheets` (plan + sheet per level copied from a hand-laid sheet). `set_parameters` and `delete_elements` now go through `Tx.Run` so a commit Revit rolls back is reported as failed. 1.61.16: `InsertSize` ignores a zero instance width (S2R Concept Window), which had made 0 mm windows.

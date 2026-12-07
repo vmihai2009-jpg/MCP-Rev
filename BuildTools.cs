@@ -668,6 +668,56 @@ namespace BarrGazetas.RevitMcp
 
             yield return new RevitTool
             {
+                Name = "pdf_to_dwg",
+                Write = false,
+                Description = "1.63.0: turn a vector PDF drawing (a planning elevation, plan or section exported from CAD) into a DWG at true size, so dwg_read, " +
+                              "dwg_elevation, elevation_index, cad_overlay and Survey to Revit can read it. info: true first: page size, scale notes ('1:100', '@ A1') and " +
+                              "words with their sheet positions (sheet mm, origin bottom-left). Then convert with scale (100 for 1:100) or calibrate {a:[x,y], b:[x,y], distance_mm} " +
+                              "(two sheet points a known real distance apart, e.g. two level lines: needed when the PDF was printed to fit); origin {sheet:[x,y], real:[x,y]} " +
+                              "puts a sheet point on real coordinates (e.g. a ground level line on 0); crop [x1,y1,x2,y2] sheet mm keeps one drawing of a sheet. Lines go on " +
+                              "layers by colour and pen width (PDF_RRGGBB_w), words on PDF_TEXT; fills are skipped unless fills: true. Writes into out (default: a 'PDF to DWG' " +
+                              "folder beside the PDF); never overwrites. Changes nothing in the model.",
+                InputSchema = McpServer.Obj(
+                    ("path", "string", "The PDF", true),
+                    ("page", "integer", "Page (default 1)", false),
+                    ("info", "boolean", "Only report the page: size, scale notes, words (default false)", false),
+                    ("contains", "string", "With info: only words containing this", false),
+                    ("scale", "number", "Scale denominator, 100 for 1:100 (default 100)", false),
+                    ("calibrate", "object", "{ a: [x,y], b: [x,y], distance_mm } sheet mm points and their real distance; overrides scale", false),
+                    ("origin", "object", "{ sheet: [x,y], real: [x,y] }", false),
+                    ("crop", "number[]", "[x1, y1, x2, y2] sheet mm", false),
+                    ("fills", "boolean", "Also outlines of filled shapes (default false)", false),
+                    ("text", "boolean", "Words as text (default true)", false),
+                    ("out", "string", "Output .dwg or .dxf path", false)),
+                Run = (app, a) =>
+                {
+                    string pdf = Str(a, "path") ?? throw new ArgumentException("path is needed.");
+                    if (!System.IO.File.Exists(pdf)) throw new ArgumentException("No such file: " + pdf);
+                    int page = (int)(Dbl(a, "page") ?? 1);
+                    if (Bool(a, "info") == true) return Survey.PdfDrawing.Info(pdf, page, Str(a, "contains"));
+                    (double, double)? P(JsonNode n) => n is JsonArray arr && arr.Count >= 2 ? ((double)arr[0], (double)arr[1]) : ((double, double)?)null;
+                    var o = new Survey.PdfDrawingOptions
+                    {
+                        Page = page, Scale = Dbl(a, "scale") ?? 100, Fills = Bool(a, "fills") == true, Text = Bool(a, "text") != false,
+                        Crop = a["crop"] is JsonArray cr ? cr.Select(v => (double)v).ToArray() : null,
+                    };
+                    if (a["calibrate"] is JsonObject cal) { o.CalA = P(cal["a"]); o.CalB = P(cal["b"]); o.CalDistanceMm = Dbl(cal, "distance_mm"); }
+                    if (a["origin"] is JsonObject org) { o.OriginSheet = P(org["sheet"]); o.OriginReal = P(org["real"]); }
+                    string outPath = Str(a, "out") ?? System.IO.Path.Combine(System.IO.Path.GetDirectoryName(pdf), "PDF to DWG",
+                        System.IO.Path.GetFileNameWithoutExtension(pdf) + (page > 1 ? $" p{page}" : "") + ".dwg");
+                    var r = Survey.PdfDrawing.Convert(pdf, outPath, o);
+                    return new
+                    {
+                        output = r.Output, format = r.Format, sheetMm = new[] { r.SheetWidthMm, r.SheetHeightMm }, rotation = r.Rotation,
+                        scale = $"1:{r.MmPerSheetMm:0.###}", lines = r.Lines, texts = r.Texts, skippedFills = r.SkippedFills, duplicates = r.Duplicates,
+                        extentsMm = r.ExtentsMm, layers = r.Layers.OrderByDescending(kv => kv.Value).Take(20).ToDictionary(kv => kv.Key, kv => kv.Value), notes = r.Notes,
+                        next = "dwg_read path: the output to check sizes (a known bay or floor height), then elevation_index / dwg_elevation / cad_overlay.",
+                    };
+                }
+            };
+
+            yield return new RevitTool
+            {
                 Name = "create_stairs",
                 Write = true,
                 Description = "1.61.0: a real Revit stair (runs + landings) from the survey's flights. runs in walking order, bottom to top: each the walking line " +
