@@ -44,6 +44,7 @@ The human-made 7 Swallow Place model is a benchmark for how to model, not for po
 |---|---|
 | Running the tools on a real model (org side) | `COORDINATION.md`: the "Start here (org side)" section at the top (current asks) and Part 1's rows for the tools you will call |
 | Facade detail | `facade_guide` (tool), then `docs/FACADE-LESSONS.md` |
+| Finishing a base model after the S2R build (missing walls, door swings, stairs, floors with no survey, sheet series) | `docs/BUILD-LESSONS.md` |
 | Changing a tool's code | The tool's own file, its test in `tests/SurveyCore`, the matching Part 1 row in `COORDINATION.md` (update it in the same commit) |
 | Planning what to build | `PLAN.md`, `docs/FACADE-1TO1-PLAN.md` |
 | Learning from a finished model | `model_tools` (tool), then `docs/MODEL-LIBRARY.md` |

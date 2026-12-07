@@ -20,6 +20,12 @@ namespace BarrGazetas.RevitMcp
         public bool Says(string s) => Texts.Any(t => t.IndexOf(s, StringComparison.OrdinalIgnoreCase) >= 0) || Message.IndexOf(s, StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
+    /// <summary>1.60.0: thrown inside a Tx.Run body to roll back on purpose (nothing worked, or a dry run); the caller catches it and reports.</summary>
+    internal sealed class NothingDoneException : Exception
+    {
+        public NothingDoneException() : base("rolled back on purpose") { }
+    }
+
     /// <summary>How a window or door gets its size when Revit will not make a new type of that size.</summary>
     internal enum TypeFallback
     {

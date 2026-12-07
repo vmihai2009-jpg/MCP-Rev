@@ -248,9 +248,14 @@ namespace BarrGazetas.RevitMcp
                     if (changes.Count == 0) throw new ArgumentException("\"changes\" is needed: a list of { element_id, parameter_name, value }.");
                     var done = new List<object>();
                     var failed = new List<object>();
-                    using (var tx = new Transaction(doc, changes.Count == 1 ? $"MCP: set {Str(changes[0], "parameter_name")}" : $"MCP: set {changes.Count} parameters"))
+                    List<string> notes;
+                    // 1.60.0: through Tx.Run, so a commit Revit rolls back (an error it can't resolve) is reported as a failure
+                    // instead of "changed": before, a level elevation or a parameter that clashed with hosted elements
+                    // came back changed while Revit had undone it.
+                    try
                     {
-                        tx.Start();
+                    notes = BuildTools.Tx.Run(doc, changes.Count == 1 ? $"MCP: set {Str(changes[0], "parameter_name")}" : $"MCP: set {changes.Count} parameters", () =>
+                    {
                         foreach (var c in changes)
                         {
                             long id = Long(c, "element_id") ?? 0;
@@ -266,9 +271,11 @@ namespace BarrGazetas.RevitMcp
                             }
                             catch (Exception ex) { failed.Add(new { element_id = id, parameter = name, value, problem = ex.Message }); }
                         }
-                        if (done.Count == 0) tx.RollBack(); else tx.Commit();
+                        if (done.Count == 0) throw new NothingDoneException();
+                    });
                     }
-                    return new { changed = done.Count, failed, values = done.Take(50).ToList(), undo = done.Count == 0 ? null : "One undo step in Revit." };
+                    catch (NothingDoneException) { return new { changed = 0, failed, values = done, undo = (string)null }; }
+                    return new { changed = done.Count, failed, values = done.Take(50).ToList(), revit = notes, undo = "One undo step in Revit." };
                 }
             };
 
@@ -290,14 +297,11 @@ namespace BarrGazetas.RevitMcp
                             elements = ids.Take(40).Select(id => Summary(doc, doc.GetElement(id))).ToList(),
                             next = "Nothing was deleted. Ask the user, then call again with confirm: true.",
                         };
-                    int removed;
-                    using (var tx = new Transaction(doc, $"MCP: delete {ids.Count} element{(ids.Count == 1 ? "" : "s")}"))
-                    {
-                        tx.Start();
-                        removed = doc.Delete(ids).Count;
-                        tx.Commit();
-                    }
-                    return new { deleted = ids.Count, removedWithDependents = removed, notFound = missing, undo = "One undo step in Revit." };
+                    int removed = 0;
+                    // 1.60.0: Tx.Run checks the commit; a delete Revit rolls back now fails with its reason instead of reporting "deleted".
+                    var notes = BuildTools.Tx.Run(doc, $"MCP: delete {ids.Count} element{(ids.Count == 1 ? "" : "s")}", () => { removed = doc.Delete(ids).Count; });
+                    var still = ids.Where(i => doc.GetElement(i) != null).Select(i => i.Value).ToList();
+                    return new { deleted = ids.Count - still.Count, removedWithDependents = removed, notFound = missing, stillThere = still, revit = notes, undo = "One undo step in Revit." };
                 }
             };
 

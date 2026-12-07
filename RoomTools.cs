@@ -138,7 +138,7 @@ namespace BarrGazetas.RevitMcp
         /// A room in the enclosed area holding p. Revit gives the areas (plan circuits) but not their outlines, so each
         /// free one is tried in turn: placed, kept if it holds p, else undone.
         /// </summary>
-        private static Room PlaceAt(Document doc, Level level, Phase phase, XYZ p)
+        internal static Room PlaceAt(Document doc, Level level, Phase phase, XYZ p)
         {
             doc.Regenerate();
             foreach (PlanCircuit circuit in doc.get_PlanTopology(level, phase).Circuits)

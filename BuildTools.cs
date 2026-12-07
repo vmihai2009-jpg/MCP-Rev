@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -12,7 +12,7 @@ namespace BarrGazetas.RevitMcp
 {
     /// <summary>
     /// 1.4.0: tools that create and reshape elements, so a model built from a survey can be finished by hand to match
-    /// it one to one: windows and doors, walls, splits and joins, floors, roofs, openings, levels, façade details
+    /// it one to one: windows and doors, walls, splits and joins, floors, roofs, openings, levels, faÃ§ade details
     /// (cornices, string courses, piers, sills) and reading the linked survey CAD in model coordinates.
     /// Every change runs through <see cref="Tx"/>: one undo step, no Revit dialogs (joins that cannot be kept are
     /// unjoined, warnings are dismissed and reported; anything that would need elements deleted rolls back instead
@@ -283,7 +283,7 @@ namespace BarrGazetas.RevitMcp
                 Name = "create_walls",
                 Write = true,
                 Description = "Make walls, many in one undo step. Each: centre line [x1, y1, x2, y2] model mm, base level, thickness (a basic wall type of that thickness is used or made) or a type, " +
-                              "top level or height, base and top offsets. Phase Existing by default (survey). joins: false keeps its ends from joining (façade returns, reveals).",
+                              "top level or height, base and top offsets. Phase Existing by default (survey). joins: false keeps its ends from joining (faÃ§ade returns, reveals).",
                 InputSchema = new JsonObject
                 {
                     ["type"] = "object",
@@ -355,7 +355,7 @@ namespace BarrGazetas.RevitMcp
             {
                 Name = "set_wall_joins",
                 Write = true,
-                Description = "Allow or stop walls joining at their ends (start, end or both). Stop joins before moving a façade wall so the walls around it are not dragged along. One undo step.",
+                Description = "Allow or stop walls joining at their ends (start, end or both). Stop joins before moving a faÃ§ade wall so the walls around it are not dragged along. One undo step.",
                 InputSchema = McpServer.Obj(("wall_ids", "integer[]", "Walls", true), ("allow", "boolean", "true to allow, false to stop", true), ("ends", "string", "start, end or both (default both)", false)),
                 Run = (app, a) =>
                 {
@@ -554,6 +554,284 @@ namespace BarrGazetas.RevitMcp
 
             yield return new RevitTool
             {
+                Name = "single_line_walls",
+                Write = true,
+                Description = "1.61.0: walls for every wall line of the floor's survey plan that has no wall yet: never skip one. A survey often draws only the face it could reach " +
+                              "(a shaft, riser or lift wall seen from the room): S2R builds walls from pairs of lines and leaves those out. This finds wall-layer DWG lines with no wall " +
+                              "within cover_mm, and builds: a pair of parallel lines 50-450 apart -> one wall between them at the measured thickness; a single line -> a wall of " +
+                              "thickness_mm (default 200, Comments say thickness UNVERIFIED) with one face ON the line, on the side with less linework (the unsurveyed side). " +
+                              "Corners are closed. dry_run lists every piece with its side; overrides [{x, y, side: 'left'|'right'|'centre'|'skip'}] fixes a piece near x, y. One undo step.",
+                InputSchema = McpServer.Obj(
+                    ("level", "string", "The floor (its plan's DWG is read; walls are based here)", true),
+                    ("import_id", "integer", "The DWG (default: the one in the level's plan)", false),
+                    ("layers", "string[]", "Wall layers, name contains (default BUILDING, PARTITION, WALL)", false),
+                    ("thickness_mm", "number", "Thickness for single lines (default 200)", false),
+                    ("min_length_mm", "number", "Ignore pieces shorter than this (default 250)", false),
+                    ("cover_mm", "number", "A line this close to a wall's face counts as built (default 60)", false),
+                    ("box", "number[]", "Only inside [xmin, ymin, xmax, ymax] model mm", false),
+                    ("top_offset_mm", "number", "Top: the next level plus this (default 0, e.g. -320 for a slab)", false),
+                    ("overrides", "array", "[{ x, y, side: left|right|centre|skip }] for the piece nearest x, y (within 400)", false),
+                    ("comments", "string", "Comments (default says thickness UNVERIFIED for single lines)", false),
+                    ("dry_run", "boolean", "List the pieces, build nothing (default false)", false)),
+                Run = (app, a) => SingleLineWalls(app, a)
+            };
+
+            yield return new RevitTool
+            {
+                Name = "copy_to_levels",
+                Write = true,
+                Description = "1.61.0: copy elements of one floor onto other floors (Paste Aligned to levels, done properly): walls, floors, ceilings, stairs, doors and " +
+                              "windows with their walls, columns, openings. Each copy is re-based on its new level: a wall's base and top go to the target level and the level as many " +
+                              "above it as the original spanned, with the same offsets; floors, ceilings and stairs likewise. Use it to stack a surveyed layout on floors with no survey: " +
+                              "Comments get the note (default 'STACKED from <level>: UNVERIFIED'). ids or box pick the elements; exclude_ids leaves some out. One undo step.",
+                InputSchema = McpServer.Obj(
+                    ("from_level", "string", "The floor copied", true),
+                    ("to_levels", "string[]", "Floors to copy onto", true),
+                    ("ids", "integer[]", "The elements (else every wall, floor, ceiling, stair, door, window, column and opening on from_level, in box if given)", false),
+                    ("box", "number[]", "With no ids: only elements whose centre is in [xmin, ymin, xmax, ymax] model mm", false),
+                    ("exclude_ids", "integer[]", "Leave these out", false),
+                    ("comments", "string", "Comments for the copies", false),
+                    ("replace_previous", "boolean", "First delete every element whose Comments equal this copy's comments (redo a copy)", false)),
+                Run = (app, a) => CopyToLevels(app, a)
+            };
+
+            yield return new RevitTool
+            {
+                Name = "stack_inserts",
+                Write = true,
+                Description = "1.61.0: copy windows (or doors) onto other floors at the same plan position, in the wall found there, at each floor's own sill and height " +
+                              "(e.g. the head heights read off an elevation): a facade's bays stacked up the building. ids = the inserts on the floor copied; " +
+                              "levels = [{ level, sill_mm, height_mm }]. Width and family are kept; a type of the new size is made when needed. One undo step.",
+                InputSchema = McpServer.Obj(
+                    ("ids", "integer[]", "The windows/doors to stack", true),
+                    ("levels", "array", "[{ level, sill_mm, height_mm, dx_mm?, dy_mm? }] (dx/dy shift the bays onto a set-back wall)", true),
+                    ("max_dist_mm", "number", "How far the wall may be from the point (default 400)", false),
+                    ("comments", "string", "Comments", false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    var src = Numbers(a, "ids").Select(d => doc.GetElement(new ElementId((long)d)) as FamilyInstance).Where(f => f != null).ToList();
+                    var lvls = (a["levels"] as JsonArray)?.OfType<JsonObject>().ToList() ?? throw new ArgumentException("levels is needed.");
+                    double maxD = (Dbl(a, "max_dist_mm") ?? 400) / MmPerFoot;
+                    var made = new List<object>(); var failed = new List<object>();
+                    var notes = Tx.Run(doc, $"MCP: stack {src.Count} inserts on {lvls.Count} floors", () =>
+                    {
+                        foreach (var lv in lvls)
+                        {
+                            var level = FindLevel(doc, Str(lv, "level"));
+                            double? sill = Dbl(lv, "sill_mm"), hgt = Dbl(lv, "height_mm");
+                            int n = 0;
+                            foreach (var f in src)
+                            {
+                                try
+                                {
+                                    // dx/dy: the floor's facade is set back (a terrace in front): same bays, shifted onto the set-back wall.
+                                    var p = Flat(((LocationPoint)f.Location).Point) + new XYZ((Dbl(lv, "dx_mm") ?? 0) / MmPerFoot, (Dbl(lv, "dy_mm") ?? 0) / MmPerFoot, 0);
+                                    var wall = NearestWall(doc, level, p, maxD) ?? throw new InvalidOperationException("no wall there");
+                                    var (w, h) = InsertSize(doc, f);
+                                    var sym = SizedSymbol(doc, f.Symbol, w ?? 1000, hgt ?? h ?? 2000);
+                                    if (!sym.IsActive) sym.Activate();
+                                    var lc = (LocationCurve)wall.Location;
+                                    var at = Project(lc.Curve, new XYZ(p.X, p.Y, level.Elevation));
+                                    var fi = doc.Create.NewFamilyInstance(new XYZ(at.X, at.Y, level.Elevation), sym, wall, level, Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+                                    doc.Regenerate();
+                                    if (sill != null) SetSill(fi, sill.Value);
+                                    if (fi.FacingOrientation.DotProduct(f.FacingOrientation) < 0 && fi.CanFlipFacing) fi.flipFacing();
+                                    if (fi.HandOrientation.DotProduct(f.HandOrientation) < 0 && fi.CanFlipHand) fi.flipHand();
+                                    fi.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(Str(a, "comments") ?? $"Stacked from {f.Id.Value}: UNVERIFIED");
+                                    n++;
+                                }
+                                catch (Exception ex) { failed.Add(new { from = f.Id.Value, level = level.Name, problem = McpServer.Unwrap(ex).Message }); }
+                            }
+                            made.Add(new { level = level.Name, placed = n });
+                        }
+                    });
+                    return new { levels = made, failed = failed.Take(40).ToList(), revit = notes.Distinct().Take(15).ToList(), undo = "One undo step in Revit." };
+                }
+            };
+
+            yield return new RevitTool
+            {
+                Name = "level_sheets",
+                Write = true,
+                Description = "1.62.0: a sheet series for more floors, made like one sheet laid out by hand (e.g. the existing 10.202 Second Floor Plan): for each level a " +
+                              "new plan of the same view type, view template, phase, scale and crop box (named like the source plan, its level name swapped), on a new " +
+                              "sheet with the same title block, at the same place on the sheet, with the source sheet's View Type (browser folder). " +
+                              "levels = [{ level, number, name, view_name? }], e.g. { level: \"04_Fourth Floor\", number: \"10.204\", name: \"Existing Fourth Floor Plan\" }. " +
+                              "A level that already has a plan of that name not on a sheet reuses it. sheet_layout afterwards copies legends/keys. One undo step. Does not save.",
+                InputSchema = McpServer.Obj(
+                    ("source_sheet", "string", "Sheet number laid out by hand", true),
+                    ("levels", "array", "[{ level, number, name, view_name? }]", true),
+                    ("dry_run", "boolean", "Do it, report, undo (default false)", false)),
+                Run = (app, a) => LevelSheets(Writable(app), a)
+            };
+
+            yield return new RevitTool
+            {
+                Name = "create_stairs",
+                Write = true,
+                Description = "1.61.0: a real Revit stair (runs + landings) from the survey's flights. runs in walking order, bottom to top: each the walking line " +
+                              "[x1,y1,x2,y2] model mm from its first riser to its last, its width_mm and risers (a flight of n risers has n-1 treads). Landings are made " +
+                              "automatically between runs. Riser height = (top - base) / total risers; going_mm the tread depth (else from the first run). " +
+                              "Top: top_level (+ top_offset_mm). Comments say what was assumed. One undo step.",
+                InputSchema = McpServer.Obj(
+                    ("base_level", "string", "Level it starts on", true),
+                    ("top_level", "string", "Level it arrives at", true),
+                    ("top_offset_mm", "number", "Arrive this far above/below top_level (e.g. a half level)", false),
+                    ("base_offset_mm", "number", "Start this far above base_level", false),
+                    ("runs", "array", "[{ line: [x1,y1,x2,y2], width_mm, risers }] bottom to top", true),
+                    ("going_mm", "number", "Tread depth", false),
+                    ("comments", "string", "Comments", false)),
+                Run = (app, a) => CreateStairs(app, a)
+            };
+
+            yield return new RevitTool
+            {
+                Name = "door_swing_fit",
+                Write = true,
+                Description = "1.61.0: turn every door on a floor to swing as the survey plan draws it. For each door the swing arc of the survey DWG at that opening " +
+                              "(radius about the door's width, centre at a jamb) gives the hinge jamb and the side it opens to; the door's own plan arc gives how it is now; " +
+                              "a door opening to the wrong side is flipped (facing), a door hinged on the wrong jamb is flipped (hand). Works for any door family. " +
+                              "Doors with no survey arc are listed, not changed. dry_run reports, changes nothing. One undo step.",
+                InputSchema = McpServer.Obj(
+                    ("level", "string", "The floor", true),
+                    ("import_id", "integer", "The survey DWG (default: the one in the level's plan)", false),
+                    ("view_id", "integer", "Plan view to read the doors' own swing from (default: the plan the DWG is in)", false),
+                    ("ids", "integer[]", "Only these doors", false),
+                    ("dry_run", "boolean", "Report only (default false)", false)),
+                Run = (app, a) => DoorSwingFit(app, a)
+            };
+
+            yield return new RevitTool
+            {
+                Name = "create_grids",
+                Write = true,
+                Description = "Make grid lines, many in one undo step. Each: name (e.g. A, 1) and line [x1, y1, x2, y2] in model mm (straight). " +
+                              "Take them from the survey or the structural drawings: through measured column centres, never guessed. " +
+                              "A name already used is reported and that grid skipped (rename_existing: true renames the old one to \"<name>-old\" instead). " +
+                              "comments goes into each grid's Comments (e.g. the source, or UNVERIFIED). One undo step.",
+                InputSchema = McpServer.Obj(
+                    ("items", "array", "[{ name, line: [x1,y1,x2,y2], comments? }] model mm", true),
+                    ("type_name", "string", "Grid type (default: the model's default grid type)", false),
+                    ("comments", "string", "Comments for every grid unless an item gives its own", false),
+                    ("rename_existing", "boolean", "A grid of the same name is renamed <name>-old instead of skipping the new one (default false)", false),
+                    ("dry_run", "boolean", "Make them, report, undo (default false)", false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    var items = (a["items"] as JsonArray)?.OfType<JsonObject>().ToList() ?? throw new ArgumentException("items is needed.");
+                    if (items.Count == 0) throw new ArgumentException("items is empty.");
+                    bool dry = Bool(a, "dry_run") == true;
+                    var made = new List<object>(); var failed = new List<object>();
+                    var existing = new FilteredElementCollector(doc).OfClass(typeof(Grid)).Cast<Grid>().ToDictionary(g => g.Name, g => g, StringComparer.OrdinalIgnoreCase);
+                    GridType gt = null;
+                    if (Str(a, "type_name") is string tn)
+                        gt = new FilteredElementCollector(doc).OfClass(typeof(GridType)).Cast<GridType>().FirstOrDefault(t => t.Name.Equals(tn, StringComparison.OrdinalIgnoreCase))
+                             ?? throw new ArgumentException($"No grid type called \"{tn}\".");
+                    List<string> notes = new List<string>();
+                    try
+                    {
+                        notes = Tx.Run(doc, $"MCP: make {items.Count} grid{(items.Count == 1 ? "" : "s")}", () =>
+                        {
+                            foreach (var it in items)
+                            {
+                                string name = Str(it, "name");
+                                try
+                                {
+                                    if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("name is needed");
+                                    var ln = (it["line"] as JsonArray)?.Select(n => (double)n).ToList();
+                                    if (ln == null || ln.Count != 4) throw new ArgumentException("line is [x1, y1, x2, y2] in model mm");
+                                    var p1 = new XYZ(ln[0], ln[1], 0) / MmPerFoot; var p2 = new XYZ(ln[2], ln[3], 0) / MmPerFoot;
+                                    if (p1.DistanceTo(p2) * MmPerFoot < 100) throw new ArgumentException("line is shorter than 100 mm");
+                                    if (existing.TryGetValue(name, out var old))
+                                    {
+                                        if (Bool(a, "rename_existing") != true) throw new InvalidOperationException($"a grid called {name} already exists (id {old.Id.Value})");
+                                        old.Name = name + "-old";
+                                    }
+                                    var g = Grid.Create(doc, Line.CreateBound(p1, p2));
+                                    g.Name = name;
+                                    if (gt != null) g.ChangeTypeId(gt.Id);
+                                    g.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(Str(it, "comments") ?? Str(a, "comments") ?? DefaultComment);
+                                    existing[name] = g;
+                                    made.Add(new { id = g.Id.Value, name, line = ln });
+                                }
+                                catch (Exception ex) { failed.Add(new { name, problem = ex.Message }); }
+                            }
+                            if (dry || made.Count == 0) throw new NothingDoneException();
+                        });
+                    }
+                    catch (NothingDoneException) { return new { made = dry ? made.Count : 0, dryRun = dry, grids = made, failed, undo = (string)null, note = dry ? "Dry run: nothing was kept." : "Nothing was made." }; }
+                    return new { made = made.Count, grids = made, failed, revit = notes, undo = "One undo step in Revit." };
+                }
+            };
+
+            yield return new RevitTool
+            {
+                Name = "floor_openings",
+                Write = true,
+                Description = "Cut openings in a floor (slab), many in one undo step: stair wells, lift shafts, risers. Each item is either a loop [[x,y], ...] model mm, " +
+                              "or a point x, y inside the shaft: the hole then follows the inside faces of the walls that enclose that point on the floor's level (as a room would), " +
+                              "so the walls must close around it. max_area_m2 (default 60) stops a point that lands in a big open room from cutting it. " +
+                              "dry_run reports each hole's outline and area and keeps nothing. One undo step.",
+                InputSchema = McpServer.Obj(
+                    ("floor_id", "integer", "The floor to cut", true),
+                    ("items", "array", "[{ x, y, name? } or { loop: [[x,y], ...], name? }]", true),
+                    ("level", "string", "Level whose walls enclose the points (default: the floor's level)", false),
+                    ("max_area_m2", "number", "Largest hole allowed from a point (default 60)", false),
+                    ("dry_run", "boolean", "Report the outlines, keep nothing (default false)", false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    var floor = doc.GetElement(new ElementId(Long(a, "floor_id") ?? 0)) as Floor ?? throw new ArgumentException("floor_id must be a floor.");
+                    var level = Str(a, "level") is string ln ? FindLevel(doc, ln) : doc.GetElement(floor.LevelId) as Level ?? throw new ArgumentException("The floor has no level: give level.");
+                    var items = (a["items"] as JsonArray)?.OfType<JsonObject>().ToList() ?? throw new ArgumentException("items is needed.");
+                    double maxArea = Dbl(a, "max_area_m2") ?? 60;
+                    bool dry = Bool(a, "dry_run") == true;
+                    var made = new List<object>(); var failed = new List<object>();
+                    double z = level.Elevation;
+                    List<string> notes = new List<string>();
+                    try
+                    {
+                        notes = Tx.Run(doc, $"MCP: {items.Count} floor opening{(items.Count == 1 ? "" : "s")}", () =>
+                        {
+                            foreach (var it in items)
+                            {
+                                string name = Str(it, "name");
+                                try
+                                {
+                                    List<XYZ> pts;
+                                    if (it["loop"] is JsonArray loopArr)
+                                        pts = PointList(loopArr, z);
+                                    else
+                                    {
+                                        double x = Dbl(it, "x") ?? throw new ArgumentException("give x, y or a loop");
+                                        double y = Dbl(it, "y") ?? throw new ArgumentException("give x, y or a loop");
+                                        pts = EnclosureAt(doc, level, x, y);
+                                    }
+                                    if (pts.Count < 3) throw new InvalidOperationException("outline needs at least 3 points");
+                                    double area = Math.Abs(ShoelaceFt(pts)) * MmPerFoot * MmPerFoot / 1e6;
+                                    if (it["loop"] == null && area > maxArea) throw new InvalidOperationException($"the walls around that point enclose {area:F1} mÂ², more than max_area_m2 {maxArea}: not a shaft, or the walls leave a gap");
+                                    var ca = new CurveArray();
+                                    for (int i = 0; i < pts.Count; i++)
+                                    {
+                                        var p = new XYZ(pts[i].X, pts[i].Y, z); var q = new XYZ(pts[(i + 1) % pts.Count].X, pts[(i + 1) % pts.Count].Y, z);
+                                        if (p.DistanceTo(q) > 1e-3) ca.Append(Line.CreateBound(p, q));
+                                    }
+                                    var op = doc.Create.NewOpening(floor, ca, true);
+                                    made.Add(new { id = op.Id.Value, name, areaM2 = Math.Round(area, 2), outline = pts.Select(p => new[] { Math.Round(p.X * MmPerFoot), Math.Round(p.Y * MmPerFoot) }).ToList() });
+                                }
+                                catch (Exception ex) when (!(ex is NothingDoneException)) { failed.Add(new { name, x = Dbl(it, "x"), y = Dbl(it, "y"), problem = ex.Message }); }
+                            }
+                            if (dry || made.Count == 0) throw new NothingDoneException();
+                        });
+                    }
+                    catch (NothingDoneException) { return new { cut = 0, dryRun = dry, openings = made, failed, undo = (string)null, note = dry ? "Dry run: nothing was kept." : "Nothing was cut." }; }
+                    return new { cut = made.Count, openings = made, failed, revit = notes, undo = "One undo step in Revit." };
+                }
+            };
+
+            yield return new RevitTool
+            {
                 Name = "create_level",
                 Write = true,
                 Description = "Make a level at an elevation (mm, project), with a floor plan for it unless plan is false. For parapets, roof levels, mezzanines and split floors. One undo step.",
@@ -594,12 +872,12 @@ namespace BarrGazetas.RevitMcp
                 }
             };
 
-            // ---------------------------------------------------------------- façade details
+            // ---------------------------------------------------------------- faÃ§ade details
             yield return new RevitTool
             {
                 Name = "model_sweep",
                 Write = true,
-                Description = "Façade detail as a solid swept along a path: cornices, string courses, parapet copings, plinths, sills, hood mouldings, rustication bands. " +
+                Description = "FaÃ§ade detail as a solid swept along a path: cornices, string courses, parapet copings, plinths, sills, hood mouldings, rustication bands. " +
                               "profile: closed outline [[u,v], ...] in mm across the path, u to the LEFT of the path's direction (horizontal), v up, measured from the path. " +
                               "path: [[x,y,z], ...] model mm (z absolute, use the level elevation + height). Made as a DirectShape (Generic Models unless category is given). One undo step.",
                 InputSchema = McpServer.Obj(
@@ -617,7 +895,7 @@ namespace BarrGazetas.RevitMcp
                     if (prof.Count < 3 || path.Count < 2) throw new ArgumentException("profile needs 3+ points and path 2+.");
                     if (Bool(a, "closed") == true) path.Add(path[0]);
                     long id = 0; int pieces = 0;
-                    var notes = Tx.Run(doc, $"MCP: {Str(a, "name") ?? "façade detail"}", () =>
+                    var notes = Tx.Run(doc, $"MCP: {Str(a, "name") ?? "faÃ§ade detail"}", () =>
                     {
                         var solids = new List<GeometryObject>();
                         try
@@ -641,7 +919,7 @@ namespace BarrGazetas.RevitMcp
             {
                 Name = "model_extrusion",
                 Write = true,
-                Description = "Façade detail as a flat outline pushed out: piers, pilasters, quoins, panels, window surrounds, chimney stacks, balcony slabs, blocked-up window infill. " +
+                Description = "FaÃ§ade detail as a flat outline pushed out: piers, pilasters, quoins, panels, window surrounds, chimney stacks, balcony slabs, blocked-up window infill. " +
                               "outline: [[x,y,z], ...] model mm, flat (all in one plane); depth_mm pushed along direction [dx,dy,dz] (default straight up). " +
                               "For a pier on an elevation: outline in the wall's face plane, direction out of the wall. DirectShape, Generic Models unless category is given. One undo step.",
                 InputSchema = McpServer.Obj(
@@ -663,7 +941,7 @@ namespace BarrGazetas.RevitMcp
                     double depth = (Dbl(a, "depth_mm") ?? 0) / MmPerFoot;
                     if (depth <= 0) throw new ArgumentException("depth_mm must be more than 0.");
                     long id = 0;
-                    var notes = Tx.Run(doc, $"MCP: {Str(a, "name") ?? "façade detail"}", () =>
+                    var notes = Tx.Run(doc, $"MCP: {Str(a, "name") ?? "faÃ§ade detail"}", () =>
                     {
                         var loops = new List<CurveLoop> { Loop(outline) };
                         foreach (var h in (a["holes"] as JsonArray)?.OfType<JsonArray>() ?? Enumerable.Empty<JsonArray>())
@@ -874,15 +1152,103 @@ namespace BarrGazetas.RevitMcp
             return lp != null && lp.StorageType == StorageType.Double && !lp.IsReadOnly ? lp : null;
         }
 
+        /// <summary>
+        /// level_sheets: one plan + sheet per level, copied from a sheet laid out by hand. A view's level cannot change, so
+        /// sheet_duplicate cannot make other floors: a new ViewPlan on each level takes the source plan's view type, template,
+        /// phase, scale and crop box; the viewport takes the source's type and box centre, so every plan lands in the same
+        /// place (same crop box + same box centre = same position; no model-to-sheet transform needed).
+        /// </summary>
+        private static object LevelSheets(Document doc, JsonObject a)
+        {
+            string srcNo = Str(a, "source_sheet") ?? throw new ArgumentException("source_sheet is needed, e.g. 10.202.");
+            var sheets = new FilteredElementCollector(doc).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().ToList();
+            var src = sheets.FirstOrDefault(s => s.SheetNumber == srcNo) ?? throw new ArgumentException($"No sheet numbered {srcNo}.");
+            var main = src.GetAllViewports().Select(i => doc.GetElement(i) as Viewport).Where(v => v != null && doc.GetElement(v.ViewId) is ViewPlan)
+                .OrderByDescending(v => { var o = v.GetBoxOutline(); return (o.MaximumPoint.X - o.MinimumPoint.X) * (o.MaximumPoint.Y - o.MinimumPoint.Y); })
+                .FirstOrDefault() ?? throw new ArgumentException($"Sheet {srcNo} has no plan on it.");
+            var srcView = (ViewPlan)doc.GetElement(main.ViewId);
+            var tb = new FilteredElementCollector(doc, src.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).FirstElement()
+                ?? throw new ArgumentException($"Sheet {srcNo} has no title block.");
+            var centre = main.GetBoxCenter();
+            string viewType = src.LookupParameter("View Type")?.AsString();
+            string srcLevel = srcView.GenLevel?.Name ?? "";
+            string prefix = srcLevel.Length > 0 && srcView.Name.EndsWith(srcLevel) ? srcView.Name.Substring(0, srcView.Name.Length - srcLevel.Length) : "";
+            var items = (a["levels"] as JsonArray)?.OfType<JsonObject>().ToList() ?? throw new ArgumentException("levels is needed.");
+            bool dry = Bool(a, "dry_run") == true;
+            var placedViews = new HashSet<ElementId>(sheets.SelectMany(s => s.GetAllPlacedViews()));
+            var made = new List<object>(); var failed = new List<object>();
+            var pre = Tx.Preprocessor(out var notes, out var blocking);
+            using (var t = new Transaction(doc, $"MCP: {items.Count} level sheets like {srcNo}"))
+            {
+                var fo = t.GetFailureHandlingOptions();
+                fo.SetFailuresPreprocessor(pre); fo.SetClearAfterRollback(true); fo.SetForcedModalHandling(false);
+                t.SetFailureHandlingOptions(fo);
+                t.Start();
+                foreach (var it in items)
+                {
+                    try
+                    {
+                        var level = FindLevel(doc, Str(it, "level"));
+                        string number = Str(it, "number") ?? throw new ArgumentException("number is needed.");
+                        if (sheets.Any(s => s.SheetNumber == number)) throw new ArgumentException($"Sheet {number} already exists.");
+                        string vname = Str(it, "view_name") ?? prefix + level.Name;
+                        var view = new FilteredElementCollector(doc).OfClass(typeof(ViewPlan)).Cast<ViewPlan>()
+                            .FirstOrDefault(v => !v.IsTemplate && v.Name == vname && v.GenLevel?.Id == level.Id && !placedViews.Contains(v.Id));
+                        bool reused = view != null;
+                        if (view == null)
+                        {
+                            view = ViewPlan.Create(doc, srcView.GetTypeId(), level.Id);
+                            var names = new HashSet<string>(new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>().Select(v => v.Name));
+                            string unique = vname; int n = 2;
+                            while (names.Contains(unique)) unique = $"{vname} ({n++})";
+                            view.Name = unique;
+                        }
+                        if (srcView.ViewTemplateId != ElementId.InvalidElementId) view.ViewTemplateId = srcView.ViewTemplateId;
+                        else view.Scale = srcView.Scale;
+                        var ph = view.get_Parameter(BuiltInParameter.VIEW_PHASE);
+                        if (ph != null && !ph.IsReadOnly) ph.Set(srcView.get_Parameter(BuiltInParameter.VIEW_PHASE).AsElementId());
+                        view.CropBoxActive = srcView.CropBoxActive;
+                        view.CropBox = srcView.CropBox;
+                        var vis = view.get_Parameter(BuiltInParameter.VIEWER_CROP_REGION_VISIBLE);
+                        if (vis != null && !vis.IsReadOnly) vis.Set(srcView.CropBoxVisible ? 1 : 0);
+                        var sheet = ViewSheet.Create(doc, tb.GetTypeId());
+                        sheet.SheetNumber = number;
+                        sheet.Name = Str(it, "name") ?? level.Name;
+                        if (viewType != null) sheet.LookupParameter("View Type")?.Set(viewType);
+                        var vp = Viewport.Create(doc, sheet.Id, view.Id, centre);
+                        if (vp.GetTypeId() != main.GetTypeId()) vp.ChangeTypeId(main.GetTypeId());
+                        doc.Regenerate();
+                        vp.SetBoxCenter(centre);
+                        sheets.Add(sheet); placedViews.Add(view.Id);
+                        made.Add(new { sheet = number, name = sheet.Name, sheet_id = sheet.Id.Value, view = view.Name, view_id = view.Id.Value, reusedView = reused });
+                    }
+                    catch (Exception ex) { failed.Add(new { item = it.ToJsonString(), problem = McpServer.Unwrap(ex).Message }); }
+                }
+                if (dry) t.RollBack();
+                else if (t.Commit() != TransactionStatus.Committed)
+                    throw new InvalidOperationException("Revit refused the change, so nothing was changed. " + string.Join(" ", blocking()));
+            }
+            return new
+            {
+                source = new { sheet = srcNo, view = srcView.Name, viewType, template = doc.GetElement(srcView.ViewTemplateId)?.Name },
+                made, failed, revit = notes().Concat(blocking()).Distinct().Take(15).ToList(),
+                undo = dry ? "Dry run: done and undone, nothing changed." : "One undo step in Revit.",
+                next = "sheet_layout source_sheet with target_sheets copies legends and keys the source sheet has.",
+            };
+        }
+
         private static (double? w, double? h) SymbolSize(FamilySymbol s) =>
             (SizeParam(s, WidthParams, "Width") is Parameter pw ? R(pw.AsDouble()) : (double?)null,
              SizeParam(s, HeightParams, "Height") is Parameter ph ? R(ph.AsDouble()) : (double?)null);
 
         private static (double? w, double? h) InsertSize(Document doc, FamilyInstance fi)
         {
-            var w = SizeParam(fi, WidthParams, "Width") ?? SizeParam(fi.Symbol, WidthParams, "Width");
-            var h = SizeParam(fi, HeightParams, "Height") ?? SizeParam(fi.Symbol, HeightParams, "Height");
-            return (w != null ? R(w.AsDouble()) : (double?)null, h != null ? R(h.AsDouble()) : (double?)null);
+            // 1.61.16: an instance can expose a hidden width/height parameter that reads 0 (the S2R Concept Window does): a
+            // zero size is no size, so fall through to the type. Stacking took 0 and made "0x1800" types.
+            double? Sized(Parameter p) => p != null && p.HasValue && p.AsDouble() > 1e-6 ? R(p.AsDouble()) : (double?)null;
+            var w = Sized(SizeParam(fi, WidthParams, "Width")) ?? Sized(SizeParam(fi.Symbol, WidthParams, "Width"));
+            var h = Sized(SizeParam(fi, HeightParams, "Height")) ?? Sized(SizeParam(fi.Symbol, HeightParams, "Height"));
+            return (w, h);
         }
 
         /// <summary>A type of this family with this width and height: an existing one, or a copy of the base type named in the family's own pattern.</summary>
@@ -962,6 +1328,619 @@ namespace BarrGazetas.RevitMcp
             if (Bool(it, "joins") == false) { WallUtils.DisallowWallJoinAtEnd(wall, 0); WallUtils.DisallowWallJoinAtEnd(wall, 1); }
             Finish(doc, wall, it, null, null);
             return new { id = wall.Id.Value, type = wt.Name, thicknessMm = R(wall.Width) };
+        }
+
+        // ================================================================ single-line walls (1.61.0)
+
+        private sealed class SlPiece
+        {
+            public XYZ P, Q; public string Layer;
+            public XYZ D => (Q - P).Normalize();
+            public XYZ N => new XYZ(-D.Y, D.X, 0);   // left of P->Q
+            public double Len => P.DistanceTo(Q);
+            public XYZ Mid => (P + Q) / 2;
+        }
+
+        private static object SingleLineWalls(UIApplication app, JsonObject a)
+        {
+            var doc = Writable(app);
+            var level = FindLevel(doc, Str(a, "level") ?? throw new ArgumentException("level is needed."));
+            var imp = FindImport(doc, a);
+            var layers = (a["layers"] as JsonArray)?.Select(n => n?.ToString()).Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
+            if (layers == null || layers.Count == 0) layers = new List<string> { "BUILDING", "PARTITION", "WALL" };
+            double t = (Dbl(a, "thickness_mm") ?? 200) / MmPerFoot;
+            double minLen = (Dbl(a, "min_length_mm") ?? 250) / MmPerFoot;
+            double cover = (Dbl(a, "cover_mm") ?? 60) / MmPerFoot;
+            double topOff = (Dbl(a, "top_offset_mm") ?? 0) / MmPerFoot;
+            var box = Numbers(a, "box");
+            bool dry = Bool(a, "dry_run") == true;
+            double mm = 1 / MmPerFoot;
+
+            var raw = new List<(string, XYZ, XYZ, string)>();
+            CollectCad(doc, imp.get_Geometry(new Options { ComputeReferences = false, IncludeNonVisibleObjects = false }), raw, 0);
+            bool IsWall(string l) => l != null && layers.Any(k => l.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0);
+            var lines = raw.Select(s => (layer: s.Item1, p: Flat(s.Item2), q: Flat(s.Item3), kind: s.Item4)).Where(s => s.p.DistanceTo(s.q) > 2 * mm).ToList();
+            var wallLines = lines.Where(s => IsWall(s.layer) && (s.kind == "line" || s.kind == "polyline")).ToList();
+            if (box.Count == 4) wallLines = wallLines.Where(s => InBox(s.p, box) || InBox(s.q, box) || InBox((s.p + s.q) / 2, box)).ToList();
+
+            // Walls standing on this floor (any base level), as centre segments with half widths.
+            double zMid = level.Elevation + 1000 * mm;
+            var walls = new List<(XYZ a, XYZ b, double half, long id)>();
+            foreach (var w in new FilteredElementCollector(doc).OfClass(typeof(Wall)).Cast<Wall>())
+            {
+                var bb = w.get_BoundingBox(null);
+                if (bb == null || bb.Min.Z > zMid || bb.Max.Z < zMid || !(w.Location is LocationCurve lc)) continue;
+                var c = lc.Curve; double half = w.Width / 2;
+                var tp = c is Line ? new List<XYZ> { c.GetEndPoint(0), c.GetEndPoint(1) } : c.Tessellate().ToList();
+                for (int i = 0; i + 1 < tp.Count; i++) walls.Add((Flat(tp[i]), Flat(tp[i + 1]), half, w.Id.Value));
+            }
+            bool Covered(XYZ p) => walls.Any(w => DistToSeg(p, w.a, w.b) <= w.half + cover);
+
+            // 1. The parts of wall lines no wall covers.
+            double step = 100 * mm;
+            var pieces = new List<SlPiece>();
+            foreach (var s in wallLines)
+            {
+                double len = s.p.DistanceTo(s.q); var d = (s.q - s.p) / len;
+                int n = Math.Max(2, (int)Math.Ceiling(len / step) + 1);
+                double U(int i) => len * i / (n - 1);
+                int start = -1;
+                for (int i = 0; i < n; i++)
+                {
+                    bool cov = Covered(s.p + d * U(i));
+                    if (!cov && start < 0) start = i;
+                    if (start >= 0 && (cov || i == n - 1))
+                    {
+                        double u0 = start == 0 ? 0 : U(start - 1), u1 = cov ? U(i) : len;   // run into the wall it meets
+                        if (u1 - u0 >= minLen) pieces.Add(new SlPiece { P = s.p + d * u0, Q = s.p + d * u1, Layer = s.layer });
+                        start = -1;
+                    }
+                }
+            }
+
+            bool Parallel(SlPiece x, SlPiece y) => Math.Abs(x.D.CrossProduct(y.D).Z) < Math.Sin(2 * Math.PI / 180);
+            double Off(SlPiece x, XYZ p) => (p - x.P).DotProduct(x.N);
+            double Along(SlPiece x, XYZ p) => (p - x.P).DotProduct(x.D);
+
+            // 2. Join collinear pieces that touch; drop duplicates (the same line drawn twice).
+            bool merged = true;
+            while (merged)
+            {
+                merged = false;
+                for (int i = 0; i < pieces.Count && !merged; i++)
+                    for (int j = i + 1; j < pieces.Count && !merged; j++)
+                    {
+                        var x = pieces[i]; var y = pieces[j];
+                        if (!Parallel(x, y) || Math.Abs(Off(x, y.P)) > 15 * mm || Math.Abs(Off(x, y.Q)) > 15 * mm) continue;
+                        double a0 = Along(x, y.P), a1 = Along(x, y.Q), lo = Math.Min(a0, a1), hi = Math.Max(a0, a1);
+                        if (hi < -20 * mm || lo > x.Len + 20 * mm) continue;
+                        double nlo = Math.Min(0, lo), nhi = Math.Max(x.Len, hi);
+                        pieces[i] = new SlPiece { P = x.P + x.D * nlo, Q = x.P + x.D * nhi, Layer = x.Layer };
+                        pieces.RemoveAt(j); merged = true;
+                    }
+            }
+
+            // 3. Next to a built wall (a face the model has elsewhere): a misfit, not a missing wall. Report it.
+            var misfits = new List<object>();
+            pieces = pieces.Where(pc =>
+            {
+                foreach (var w in walls)
+                {
+                    var wd = w.b - w.a; double wl = wd.GetLength(); if (wl < 1e-6) continue; wd /= wl;
+                    if (Math.Abs(wd.CrossProduct(pc.D).Z) > Math.Sin(2 * Math.PI / 180)) continue;
+                    double off = Math.Abs((pc.Mid - w.a).DotProduct(new XYZ(-wd.Y, wd.X, 0)));
+                    double along = (pc.Mid - w.a).DotProduct(wd);
+                    if (off <= w.half + 450 * mm && along > 0 && along < wl)
+                    {
+                        misfits.Add(new { line = new[] { R(pc.P.X), R(pc.P.Y), R(pc.Q.X), R(pc.Q.Y) }, nextToWall = w.id, faceGapMm = Math.Round((off - w.half) * MmPerFoot) });
+                        return false;
+                    }
+                }
+                return true;
+            }).ToList();
+
+            // 4. Pairs of parallel lines 50-450 apart: one wall at the measured thickness.
+            var plan = new List<(XYZ p, XYZ q, double thick, string kind, string side, object why)>();
+            var used = new HashSet<SlPiece>();
+            foreach (var x in pieces.OrderByDescending(p => p.Len).ToList())
+            {
+                if (used.Contains(x)) continue;
+                foreach (var y in pieces.OrderByDescending(p => p.Len))
+                {
+                    if (y == x || used.Contains(y) || !Parallel(x, y)) continue;
+                    double o0 = Off(x, y.P), o1 = Off(x, y.Q), sep = (o0 + o1) / 2;
+                    if (Math.Abs(sep) < 50 * mm || Math.Abs(sep) > 450 * mm || Math.Abs(o0 - o1) > 15 * mm) continue;
+                    double a0 = Along(x, y.P), a1 = Along(x, y.Q);
+                    double lo = Math.Max(0, Math.Min(a0, a1)), hi = Math.Min(x.Len, Math.Max(a0, a1));
+                    if (hi - lo < minLen || hi - lo < 0.5 * Math.Min(x.Len, y.Len)) continue;
+                    var c0 = x.P + x.D * lo + x.N * (sep / 2); var c1 = x.P + x.D * hi + x.N * (sep / 2);
+                    plan.Add((c0, c1, Math.Abs(sep), "pair", "centre", new { measuredMm = Math.Round(Math.Abs(sep) * MmPerFoot) }));
+                    used.Add(x); used.Add(y);
+                    // What is left of either line beyond the overlap stays a single line.
+                    void Tail(SlPiece z)
+                    {
+                        double b0 = Along(x, z.P), b1 = Along(x, z.Q); bool fwd = b1 > b0;
+                        double zl = Math.Min(b0, b1), zh = Math.Max(b0, b1);
+                        if (lo - zl >= minLen) pieces.Add(new SlPiece { P = x.P + x.D * zl + x.N * Off(x, z.P), Q = x.P + x.D * lo + x.N * Off(x, z.P), Layer = z.Layer });
+                        if (zh - hi >= minLen) pieces.Add(new SlPiece { P = x.P + x.D * hi + x.N * Off(x, z.P), Q = x.P + x.D * zh + x.N * Off(x, z.P), Layer = z.Layer });
+                    }
+                    Tail(x); Tail(y);
+                    break;
+                }
+            }
+
+            // 5. Single lines: face on the line, body on the side with less linework (the side the surveyor could not reach).
+            var overrides = (a["overrides"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
+            string Override(XYZ p, XYZ q)
+            {
+                foreach (var o in overrides)
+                    if (Dbl(o, "x") is double ox && Dbl(o, "y") is double oy && DistToSeg(new XYZ(ox, oy, 0) * mm, p, q) <= 400 * mm) return Str(o, "side");
+                return null;
+            }
+            var allSegs = lines.Where(s => s.p.DistanceTo(s.q) > 20 * mm).ToList();
+            double Score(SlPiece pc, int side)
+            {
+                double sc = 0;
+                foreach (double f in new[] { 0.15, 0.35, 0.5, 0.65, 0.85 })
+                {
+                    var b = pc.P + pc.D * (pc.Len * f);
+                    foreach (double off in new[] { 200, 450, 750 })
+                    {
+                        var p = b + pc.N * (side * off * mm);
+                        sc += allSegs.Count(s => DistToSeg(p, s.p, s.q) < 150 * mm);
+                    }
+                    var body = b + pc.N * (side * t / 2);
+                    // The wall's body would cross other wall linework, or an existing wall: strongly against.
+                    if (wallLines.Any(s => DistToSeg(body, s.p, s.q) < t / 2 - 15 * mm)) sc += 20;
+                    if (Covered(body)) sc += 20;
+                }
+                return sc;
+            }
+            foreach (var pc in pieces.Where(p => !used.Contains(p)).OrderByDescending(p => p.Len))
+            {
+                string ov = Override(pc.P, pc.Q);
+                if (ov == "skip") { plan.Add((pc.P, pc.Q, 0, "skipped", "skip", new { by = "overrides" })); continue; }
+                double l = Score(pc, 1), r = Score(pc, -1);
+                int side = ov == "left" ? 1 : ov == "right" ? -1 : ov == "centre" ? 0 : (l <= r ? 1 : -1);
+                var shift = pc.N * (side * t / 2);
+                var p0 = pc.P; var p1 = pc.Q;
+                // Close corners: an end meeting another wall line that turns away from the body is run on by half the thickness.
+                if (side != 0)
+                    foreach (int end in new[] { 0, 1 })
+                    {
+                        var e = end == 0 ? pc.P : pc.Q; var outward = end == 0 ? -pc.D : pc.D;
+                        foreach (var s in wallLines)
+                        {
+                            XYZ far = s.p.DistanceTo(e) < 50 * mm ? s.q : s.q.DistanceTo(e) < 50 * mm ? s.p : null;
+                            if (far == null) continue;
+                            var away = (far - e); if (away.GetLength() < minLen) continue; away = away.Normalize();
+                            if (Math.Abs(away.DotProduct(pc.D)) > 0.2) continue;
+                            if (away.DotProduct(pc.N * side) < 0) { if (end == 0) p0 = p0 + outward * (t / 2); else p1 = p1 + outward * (t / 2); }
+                            break;
+                        }
+                    }
+                plan.Add((p0 + shift, p1 + shift, t, "single", side == 0 ? "centre" : side > 0 ? "left" : "right",
+                    new { faceLine = new[] { R(pc.P.X), R(pc.P.Y), R(pc.Q.X), R(pc.Q.Y) }, layer = pc.Layer, linework = new { left = l, right = r }, by = ov != null ? "overrides" : "linework" }));
+            }
+
+            var build = plan.Where(p => p.kind != "skipped").ToList();
+            var levels = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => l.Elevation).ToList();
+            var next = levels.FirstOrDefault(l => l.Elevation > level.Elevation + 0.01);
+            var made = new List<object>(); var failed = new List<object>();
+            List<string> notes = new List<string>();
+            if (!dry && build.Count > 0)
+            try
+            {
+                notes = Tx.Run(doc, $"MCP: {build.Count} survey wall{(build.Count == 1 ? "" : "s")} from single lines", () =>
+                {
+                    foreach (var b in build)
+                    {
+                        try
+                        {
+                            var wt = WallTypeOf(doc, b.thick * MmPerFoot);
+                            var ln = Line.CreateBound(new XYZ(b.p.X, b.p.Y, level.Elevation), new XYZ(b.q.X, b.q.Y, level.Elevation));
+                            var wall = Wall.Create(doc, ln, wt.Id, level.Id, 3000 * mm, 0, false, false);
+                            wall.get_Parameter(BuiltInParameter.WALL_KEY_REF_PARAM)?.Set(0);
+                            if (next != null) { wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE).Set(next.Id); wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET).Set(topOff); }
+                            string fallback = b.kind == "pair"
+                                ? "Survey double line: thickness measured. MCP single_line_walls"
+                                : $"Survey single line: face on line, thickness UNVERIFIED ({Math.Round(b.thick * MmPerFoot)} assumed). MCP single_line_walls";
+                            Finish(doc, wall, a, fallback, null);
+                            made.Add(new { id = wall.Id.Value, b.kind, b.side, thicknessMm = Math.Round(b.thick * MmPerFoot), line = new[] { R(b.p.X), R(b.p.Y), R(b.q.X), R(b.q.Y) }, b.why });
+                        }
+                        catch (Exception ex) { failed.Add(new { line = new[] { R(b.p.X), R(b.p.Y), R(b.q.X), R(b.q.Y) }, problem = McpServer.Unwrap(ex).Message }); }
+                    }
+                    if (made.Count == 0) throw new NothingDoneException();
+                });
+            }
+            catch (NothingDoneException) { }
+            return new
+            {
+                level = level.Name, import_id = imp.Id.Value, layers, dryRun = dry,
+                built = made.Count, pairs = build.Count(b => b.kind == "pair"), singles = build.Count(b => b.kind == "single"),
+                walls = dry ? build.Select(b => (object)new { b.kind, b.side, thicknessMm = Math.Round(b.thick * MmPerFoot), line = new[] { R(b.p.X), R(b.p.Y), R(b.q.X), R(b.q.Y) }, b.why }).ToList() : made,
+                skipped = plan.Where(p => p.kind == "skipped").Select(p => new[] { R(p.p.X), R(p.p.Y), R(p.q.X), R(p.q.Y) }).ToList(),
+                misfits, failed, revit = notes,
+                next = misfits.Count > 0 ? "misfits: a wall line runs beside a built wall at another face: refit that wall (dwg_wall_fit / set_wall_line), it is not a missing wall." : null,
+                undo = dry ? "Dry run: nothing built." : "One undo step in Revit.",
+            };
+        }
+
+        // ================================================================ copy to levels (1.61.0)
+
+        private static object CopyToLevels(UIApplication app, JsonObject a)
+        {
+            var doc = Writable(app);
+            var from = FindLevel(doc, Str(a, "from_level"));
+            var targets = (a["to_levels"] as JsonArray)?.Select(n => FindLevel(doc, n?.ToString())).ToList() ?? throw new ArgumentException("to_levels is needed.");
+            var levels = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => l.Elevation).ToList();
+            int Idx(ElementId id) => levels.FindIndex(l => l.Id == id);
+            var exclude = Numbers(a, "exclude_ids").Select(d => (long)d).ToHashSet();
+            var box = Numbers(a, "box");
+            List<ElementId> ids;
+            if (Numbers(a, "ids") is var given && given.Count > 0) ids = given.Select(d => new ElementId((long)d)).ToList();
+            else
+            {
+                var cats = new List<BuiltInCategory> { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Floors, BuiltInCategory.OST_Ceilings, BuiltInCategory.OST_Stairs,
+                    BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Columns, BuiltInCategory.OST_FloorOpening, BuiltInCategory.OST_SWallRectOpening };
+                double z0 = from.Elevation, z1 = levels.FirstOrDefault(l => l.Elevation > from.Elevation + 0.01)?.Elevation ?? from.Elevation + 10;
+                ids = new FilteredElementCollector(doc).WherePasses(new ElementMulticategoryFilter(cats)).WhereElementIsNotElementType()
+                    .Where(e => !(e is ElementType) && e.ViewSpecific == false)
+                    .Where(e =>
+                    {
+                        if (e is FamilyInstance fi && fi.Host is Wall) return false;   // hosted inserts come with their wall
+                        var bb = e.get_BoundingBox(null); if (bb == null) return false;
+                        double zc = (bb.Min.Z + Math.Min(bb.Max.Z, z1)) / 2;
+                        if (e.LevelId != from.Id && (e.LevelId == ElementId.InvalidElementId ? (bb.Min.Z < z0 - 0.1 || bb.Min.Z > z1 - 0.1) : true)) return false;
+                        if (box.Count == 4) { var c = (bb.Min + bb.Max) / 2; return InBox(c, box); }
+                        return true;
+                    }).Select(e => e.Id).ToList();
+                // Hosted doors and windows of the chosen walls.
+                var walls = ids.Select(i => doc.GetElement(i)).OfType<Wall>().ToList();
+                foreach (var w in walls) ids.AddRange(Hosted(doc, w).Where(h => h is FamilyInstance).Select(h => h.Id));
+            }
+            ids = ids.Where(i => !exclude.Contains(i.Value) && doc.GetElement(i) != null).Distinct().ToList();
+            if (ids.Count == 0) throw new ArgumentException("Nothing to copy.");
+            var result = new List<object>(); var problems = new List<string>();
+            // 1.61.9: wall openings that double a door's or window's own cut are not copied (Revit then refuses the copy: "not cutting anything").
+            ids = ids.Where(i => !(doc.GetElement(i) is Opening op && op.Host is Wall)).ToList();
+            var pre = new CopyQuiet();
+            var notes = pre.Notes;
+            using (var t = new Transaction(doc, $"MCP: copy {ids.Count} elements of {from.Name} to {targets.Count} level{(targets.Count == 1 ? "" : "s")}"))
+            {
+                var fo = t.GetFailureHandlingOptions(); fo.SetFailuresPreprocessor(pre); fo.SetClearAfterRollback(true); fo.SetForcedModalHandling(false); t.SetFailureHandlingOptions(fo);
+                t.Start();
+                int replaced = 0;
+                if (Bool(a, "replace_previous") == true)
+                {
+                    // An earlier run of the same copy (same Comments) is removed first, so a copy can be redone.
+                    string tag = Str(a, "comments") ?? $"STACKED from {from.Name}: UNVERIFIED";
+                    var old = new FilteredElementCollector(doc).WhereElementIsNotElementType()
+                        .Where(e => e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() == tag).Select(e => e.Id).ToList();
+                    if (old.Count > 0) replaced = doc.Delete(old).Count;
+                    doc.Regenerate();
+                    var lost = ids.Where(i => doc.GetElement(i) == null).Select(i => i.Value).ToList();
+                    if (lost.Count > 0) result.Add(new { goneWithPreviousCopies = lost });
+                    ids = ids.Where(i => doc.GetElement(i) != null).ToList();
+                }
+                result.Add(new { replacedPrevious = replaced });
+                foreach (var to in targets)
+                {
+                    double dz = to.Elevation - from.Elevation;
+                    int shift = Idx(to.Id) - Idx(from.Id);
+                    Level Map(ElementId lid) { int i = Idx(lid); if (i < 0) return null; int j = Math.Max(0, Math.Min(levels.Count - 1, i + shift)); return levels[j]; }
+                    // Copied in place, then each copy is re-based: a copy moved up or down first would be a wall whose top is under its base.
+                    // ... and away from the originals while that happens (a copy on top of its original joins it and spoils the original's inserts).
+                    var away = new XYZ(1000000 / MmPerFoot, 0, 0);
+                    var copies = ElementTransformUtils.CopyElements(doc, ids, away);
+                    pre.Copies.UnionWith(copies.Select(c => c.Value));
+                    int n = 0;
+                    string note = Str(a, "comments") ?? $"STACKED from {from.Name}: UNVERIFIED";
+                    foreach (var cid in copies)
+                    {
+                        var e = doc.GetElement(cid); if (e == null) continue;
+                        try
+                        {
+                            switch (e)
+                            {
+                                case Wall w:
+                                {
+                                    var bp = w.get_Parameter(BuiltInParameter.WALL_BASE_CONSTRAINT); var bo = w.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET);
+                                    var tp = w.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE);
+                                    var nb = Map(bp.AsElementId()) ?? to;
+                                    var top = tp.AsElementId(); var nt = top != ElementId.InvalidElementId ? Map(top) : null;
+                                    if (nt != null && nt.Elevation <= nb.Elevation) nt = null;
+                                    // Going up: raise the top first; going down: lower the base first. Offsets stay.
+                                    if (shift > 0) { if (nt != null) tp.Set(nt.Id); bp.Set(nb.Id); }
+                                    else { bp.Set(nb.Id); if (nt != null) tp.Set(nt.Id); }
+                                    break;
+                                }
+                                case Floor f:
+                                {
+                                    var lp = f.get_Parameter(BuiltInParameter.LEVEL_PARAM);
+                                    lp.Set((Map(lp.AsElementId()) ?? to).Id);
+                                    break;
+                                }
+                                case Ceiling c:
+                                {
+                                    var lp = c.get_Parameter(BuiltInParameter.LEVEL_PARAM);
+                                    lp.Set((Map(lp.AsElementId()) ?? to).Id);
+                                    break;
+                                }
+                                case Autodesk.Revit.DB.Architecture.Stairs s:
+                                {
+                                    var bl = s.get_Parameter(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM); var tl = s.get_Parameter(BuiltInParameter.STAIRS_TOP_LEVEL_PARAM);
+                                    var nbl = Map(bl.AsElementId()); var ntl = Map(tl.AsElementId());
+                                    if (shift > 0) { if (ntl != null) tl.Set(ntl.Id); if (nbl != null) bl.Set(nbl.Id); }
+                                    else { if (nbl != null) bl.Set(nbl.Id); if (ntl != null) tl.Set(ntl.Id); }
+                                    break;
+                                }
+                                case FamilyInstance fi when fi.Host != null:
+                                {
+                                    // A door or window keeps its own level: re-basing its wall leaves it behind ("not cutting anything").
+                                    // Its level goes with the wall; failing that, its sill is raised by the drop between the levels.
+                                    var lp = fi.get_Parameter(BuiltInParameter.FAMILY_LEVEL_PARAM) ?? fi.get_Parameter(BuiltInParameter.SCHEDULE_LEVEL_PARAM);
+                                    var nl = lp != null ? Map(lp.AsElementId()) : null;
+                                    bool done = false;
+                                    if (lp != null && !lp.IsReadOnly && nl != null) { try { done = lp.Set(nl.Id); } catch { done = false; } }
+                                    if (!done)
+                                    {
+                                        var sp = fi.get_Parameter(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM) ?? fi.get_Parameter(BuiltInParameter.INSTANCE_ELEVATION_PARAM);
+                                        if (sp != null && !sp.IsReadOnly) sp.Set(sp.AsDouble() + dz);
+                                    }
+                                    break;
+                                }
+                                case Opening _:
+                                    break;   // follows its floor
+                                default:
+                                    ElementTransformUtils.MoveElement(doc, e.Id, new XYZ(0, 0, dz));
+                                    break;
+                            }
+                            e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(note);
+                            n++;
+                        }
+                        catch (Exception ex) { problems.Add($"{cid.Value}: {McpServer.Unwrap(ex).Message}"); }
+                    }
+                    doc.Regenerate();
+                    var back = copies.Where(c => doc.GetElement(c) is Element ce && !(ce is FamilyInstance cfi && cfi.Host != null) && !(ce is Opening)).ToList();
+                    if (back.Count > 0) ElementTransformUtils.MoveElements(doc, back, -away);
+                    result.Add(new { level = to.Name, copied = copies.Count, rebased = n });
+                }
+                if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Revit refused the copy: " + string.Join(" ", pre.Blocking.Take(10)));
+            }
+            return new
+            {
+                from = from.Name, elements = ids.Count, levels = result, problems = problems.Take(30).ToList(),
+                droppedCopies = pre.Deleted.Distinct().ToList(), droppedWhy = pre.DeletedWhy.Distinct().Take(10).ToList(),
+                revit = notes.Distinct().Take(25).ToList(), undo = "One undo step in Revit.",
+            };
+        }
+
+        /// <summary>1.61.9: a copied door or window Revit cannot cut (it doubled an S2R opening, or a duplicate) is dropped from the copy, not the whole copy refused.</summary>
+        private sealed class CopyQuiet : IFailuresPreprocessor
+        {
+            public readonly HashSet<long> Copies = new HashSet<long>();
+            public readonly List<string> Notes = new List<string>(), Blocking = new List<string>(), DeletedWhy = new List<string>();
+            public readonly List<long> Deleted = new List<long>();
+            public FailureProcessingResult PreprocessFailures(FailuresAccessor fa)
+            {
+                bool resolved = false, block = false;
+                foreach (var m in fa.GetFailureMessages())
+                {
+                    string text = m.GetDescriptionText();
+                    var ids = m.GetFailingElementIds().Select(i => i.Value).ToList();
+                    if (m.GetSeverity() == FailureSeverity.Warning) { Notes.Add("Warning dismissed: " + text); fa.DeleteWarning(m); continue; }
+                    if (m.HasResolutions() && m.HasResolutionOfType(FailureResolutionType.DetachElements))
+                    { m.SetCurrentResolutionType(FailureResolutionType.DetachElements); fa.ResolveFailure(m); resolved = true; Notes.Add("Unjoined: " + text); continue; }
+                    var copiesHit = ids.Where(Copies.Contains).ToList();
+                    if (copiesHit.Count > 0 && m.HasResolutions() && m.HasResolutionOfType(FailureResolutionType.DeleteElements))
+                    { m.SetCurrentResolutionType(FailureResolutionType.DeleteElements); fa.ResolveFailure(m); resolved = true; Deleted.AddRange(copiesHit); DeletedWhy.Add(text); continue; }
+                    Blocking.Add($"\"{text}\" ({string.Join(", ", ids.Take(6))})"); block = true;
+                }
+                if (block) return FailureProcessingResult.ProceedWithRollBack;
+                return resolved ? FailureProcessingResult.ProceedWithCommit : FailureProcessingResult.Continue;
+            }
+        }
+
+        // ================================================================ stairs (1.61.0)
+
+        private sealed class StairQuiet : IFailuresPreprocessor
+        {
+            public readonly List<string> Notes = new List<string>();
+            public FailureProcessingResult PreprocessFailures(FailuresAccessor fa)
+            {
+                foreach (var m in fa.GetFailureMessages())
+                {
+                    Notes.Add((m.GetSeverity() == FailureSeverity.Warning ? "Warning dismissed: " : "Error: ") + m.GetDescriptionText());
+                    if (m.GetSeverity() == FailureSeverity.Warning) fa.DeleteWarning(m);
+                }
+                return fa.GetFailureMessages().Any(m => m.GetSeverity() >= FailureSeverity.Error) ? FailureProcessingResult.ProceedWithRollBack : FailureProcessingResult.Continue;
+            }
+        }
+
+        private static object CreateStairs(UIApplication app, JsonObject a)
+        {
+            var doc = Writable(app);
+            var baseLevel = FindLevel(doc, Str(a, "base_level"));
+            var topLevel = FindLevel(doc, Str(a, "top_level"));
+            double baseOff = (Dbl(a, "base_offset_mm") ?? 0) / MmPerFoot, topOff = (Dbl(a, "top_offset_mm") ?? 0) / MmPerFoot;
+            var runs = (a["runs"] as JsonArray)?.OfType<JsonObject>().ToList() ?? throw new ArgumentException("runs is needed.");
+            if (runs.Count == 0) throw new ArgumentException("runs is empty.");
+            var spec = runs.Select(r =>
+            {
+                var l = Numbers(r, "line"); if (l.Count != 4) throw new ArgumentException("Each run needs line [x1,y1,x2,y2].");
+                int n = (int)(Dbl(r, "risers") ?? throw new ArgumentException("Each run needs risers."));
+                return (p: new XYZ(l[0], l[1], 0) / MmPerFoot, q: new XYZ(l[2], l[3], 0) / MmPerFoot, w: (Dbl(r, "width_mm") ?? 1000) / MmPerFoot, n);
+            }).ToList();
+            int total = spec.Sum(s => s.n);
+            double height = topLevel.Elevation + topOff - baseLevel.Elevation - baseOff;
+            if (height <= 0) throw new ArgumentException("The top is not above the base.");
+            double riser = height / total;
+            double going = (Dbl(a, "going_mm") is double g ? g / MmPerFoot : spec[0].p.DistanceTo(spec[0].q) / Math.Max(1, spec[0].n - 1));
+            var pre = new StairQuiet();
+            ElementId sid;
+            var made = new List<object>();
+            using (var scope = new StairsEditScope(doc, "MCP: stair from the survey"))
+            {
+                sid = scope.Start(baseLevel.Id, topLevel.Id);
+                using (var t = new Transaction(doc, "MCP: stair runs"))
+                {
+                    var fo = t.GetFailureHandlingOptions(); fo.SetFailuresPreprocessor(pre); t.SetFailureHandlingOptions(fo);
+                    t.Start();
+                    var st = (Autodesk.Revit.DB.Architecture.Stairs)doc.GetElement(sid);
+                    st.get_Parameter(BuiltInParameter.STAIRS_BASE_OFFSET)?.Set(baseOff);
+                    st.get_Parameter(BuiltInParameter.STAIRS_TOP_OFFSET)?.Set(topOff);
+                    st.DesiredRisersNumber = total;
+                    st.ActualTreadDepth = going;
+                    doc.Regenerate();
+                    double z = 0; Autodesk.Revit.DB.Architecture.StairsRun prev = null;
+                    foreach (var s in spec)
+                    {
+                        var d = (s.q - s.p).Normalize();
+                        double len = (s.n - 1) * going;   // n risers = n-1 treads between first and last riser
+                        // The path is in model elevation; a run's Base/TopElevation are measured from the stair's base.
+                        double za = baseLevel.Elevation + baseOff + z;
+                        var line = Line.CreateBound(new XYZ(s.p.X, s.p.Y, za), new XYZ(s.p.X, s.p.Y, za) + d * len);
+                        var run = Autodesk.Revit.DB.Architecture.StairsRun.CreateStraightRun(doc, sid, line, Autodesk.Revit.DB.Architecture.StairsRunJustification.Center);
+                        run.ActualRunWidth = s.w;
+                        doc.Regenerate();
+                        if (prev != null) { try { Autodesk.Revit.DB.Architecture.StairsLanding.CreateAutomaticLanding(doc, prev.Id, run.Id); } catch (Exception ex) { made.Add(new { landing = "not made", why = ex.Message }); } }
+                        made.Add(new { run = run.Id.Value, risers = run.ActualRisersNumber, baseMm = Math.Round(run.BaseElevation * MmPerFoot), topMm = Math.Round(run.TopElevation * MmPerFoot) });
+                        z = run.TopElevation; prev = run;
+                    }
+                    st.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(Str(a, "comments") ??
+                        $"Survey flights (plan). Riser {Math.Round(riser * MmPerFoot)} = storey / {total}: UNVERIFIED. MCP create_stairs");
+                    var ph = FindPhase(doc, "Existing", false); var pp = st.get_Parameter(BuiltInParameter.PHASE_CREATED);
+                    if (ph != null && pp != null && !pp.IsReadOnly) pp.Set(ph);
+                    if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Revit refused the runs: " + string.Join(" ", pre.Notes));
+                }
+                scope.Commit(pre);
+            }
+            var stairs = doc.GetElement(sid) as Autodesk.Revit.DB.Architecture.Stairs;
+            return new
+            {
+                stairs_id = sid.Value, risers = stairs?.ActualRisersNumber, riserMm = stairs == null ? 0 : Math.Round(stairs.ActualRiserHeight * MmPerFoot, 1),
+                treadMm = stairs == null ? 0 : Math.Round(stairs.ActualTreadDepth * MmPerFoot), runs = made, revit = pre.Notes.Distinct().Take(15).ToList(),
+                undo = "Undo in Revit (stair edit: two steps).",
+            };
+        }
+
+        // ================================================================ door swings (1.61.0)
+
+        private static void CollectArcs(GeometryElement ge, List<Arc> arcs, int depth)
+        {
+            if (ge == null || depth > 6) return;
+            foreach (var go in ge)
+            {
+                if (go is GeometryInstance gi) CollectArcs(gi.GetInstanceGeometry(), arcs, depth + 1);
+                else if (go is Arc arc && arc.IsBound) arcs.Add(arc);
+            }
+        }
+
+        private static object DoorSwingFit(UIApplication app, JsonObject a)
+        {
+            var doc = Writable(app);
+            var level = FindLevel(doc, Str(a, "level") ?? throw new ArgumentException("level is needed."));
+            var imp = FindImport(doc, a);
+            View view = Long(a, "view_id") is long vid ? doc.GetElement(new ElementId(vid)) as View
+                : imp.ViewSpecific ? doc.GetElement(imp.OwnerViewId) as View
+                : new FilteredElementCollector(doc).OfClass(typeof(ViewPlan)).Cast<ViewPlan>().FirstOrDefault(v => !v.IsTemplate && v.GenLevel?.Id == level.Id);
+            if (view == null) throw new InvalidOperationException("No plan view of the level: give view_id.");
+            bool dry = Bool(a, "dry_run") == true;
+            var only = Numbers(a, "ids").Select(d => (long)d).ToHashSet();
+
+            var dwgArcs = new List<Arc>();
+            CollectArcs(imp.get_Geometry(new Options { ComputeReferences = false }), dwgArcs, 0);
+            var doors = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>()
+                .Where(d => d.LevelId == level.Id || (d.Host as Wall)?.LevelId == level.Id)
+                .Where(d => only.Count == 0 || only.Contains(d.Id.Value)).ToList();
+
+            (XYZ hinge, XYZ swing, int count)? ModelSwing(FamilyInstance d, double w)
+            {
+                var arcs = new List<Arc>();
+                CollectArcs(d.get_Geometry(new Options { View = view }), arcs, 0);
+                var big = arcs.Where(x => x.Radius > 0.3 * w).OrderByDescending(x => x.Radius).ToList();
+                if (big.Count == 0) return null;
+                var m = big[0];
+                return (Flat(m.Center), Flat(m.Evaluate(0.5, true)), big.Count(x => x.Radius > 0.8 * m.Radius && x.Center.DistanceTo(m.Center) > 0.2 * w));
+            }
+
+            var plan = new List<(FamilyInstance d, bool facing, bool hand, object info)>();
+            var report = new List<object>();
+            foreach (var d in doors)
+            {
+                if (!(d.Host is Wall wall) || !(wall.Location is LocationCurve lc) || !(d.Location is LocationPoint lp)) { report.Add(new { id = d.Id.Value, status = "not in a straight wall" }); continue; }
+                var c = lc.Curve; var p = Flat(lp.Point);
+                var dir = (c is Line ? Flat(c.GetEndPoint(1)) - Flat(c.GetEndPoint(0)) : Flat(c.ComputeDerivatives(c.Project(lp.Point).Parameter, false).BasisX)).Normalize();
+                var nrm = new XYZ(-dir.Y, dir.X, 0);
+                double w = d.Symbol.get_Parameter(BuiltInParameter.DOOR_WIDTH)?.AsDouble() ?? d.get_Parameter(BuiltInParameter.DOOR_WIDTH)?.AsDouble() ?? 0;
+                if (w <= 0) w = SizeParam(d, WidthParams, "Width")?.AsDouble() ?? 900 / MmPerFoot;
+                var now = ModelSwing(d, w);
+                // Survey arcs at this opening: centre near a jamb on the wall line, radius ~ a leaf.
+                var cands = dwgArcs.Select(x => (arc: x, ctr: Flat(x.Center)))
+                    .Where(x => x.arc.Radius > 0.35 * w && x.arc.Radius < 1.3 * w)
+                    .Where(x => Math.Abs((x.ctr - p).DotProduct(nrm)) < wall.Width / 2 + 200 / MmPerFoot && Math.Abs((x.ctr - p).DotProduct(dir)) < 0.75 * w + 150 / MmPerFoot)
+                    .OrderBy(x => Math.Abs(Math.Abs((x.ctr - p).DotProduct(dir)) - x.arc.Radius / 2 - 0) + Math.Abs((x.ctr - p).DotProduct(nrm)))
+                    .ToList();
+                if (cands.Count == 0) { report.Add(new { id = d.Id.Value, status = "no swing arc in the survey here", widthMm = Math.Round(w * MmPerFoot) }); continue; }
+                if (now == null) { report.Add(new { id = d.Id.Value, status = "the door draws no swing in this view" }); continue; }
+                var sv = cands[0];
+                // A pair of leaves: a second arc hinged on the other jamb, the two radii adding up to the opening (not the next cubicle's door).
+                bool surveyDouble = cands.Any(x => x.arc != sv.arc && Math.Sign((x.ctr - p).DotProduct(dir)) != Math.Sign((sv.ctr - p).DotProduct(dir))
+                    && Math.Abs((x.ctr - p).DotProduct(dir)) > 0.3 * w && Math.Abs(x.arc.Radius + sv.arc.Radius - w) < 0.25 * w);
+                int wantSide = Math.Sign((Flat(sv.arc.Evaluate(0.5, true)) - p).DotProduct(nrm));
+                int haveSide = Math.Sign((now.Value.swing - p).DotProduct(nrm));
+                int wantHinge = Math.Sign((sv.ctr - p).DotProduct(dir)), haveHinge = Math.Sign((now.Value.hinge - p).DotProduct(dir));
+                bool modelDouble = now.Value.count > 0;
+                bool flipFacing = wantSide != 0 && haveSide != 0 && wantSide != haveSide;
+                bool flipHand = !surveyDouble && !modelDouble && wantHinge != 0 && haveHinge != 0 && wantHinge != haveHinge;
+                var info = new
+                {
+                    id = d.Id.Value, family = d.Symbol.FamilyName, type = d.Symbol.Name, at = new[] { R(p.X), R(p.Y) },
+                    survey = new { hinge = new[] { R(sv.ctr.X), R(sv.ctr.Y) }, radiusMm = Math.Round(sv.arc.Radius * MmPerFoot), opensTo = wantSide, isDouble = surveyDouble },
+                    model = new { hinge = new[] { R(now.Value.hinge.X), R(now.Value.hinge.Y) }, opensTo = haveSide, isDouble = modelDouble },
+                    flipFacing, flipHand,
+                    status = flipFacing || flipHand ? "fix" : "matches",
+                };
+                if (flipFacing || flipHand) plan.Add((d, flipFacing, flipHand, info)); else report.Add(info);
+            }
+
+            List<string> notes = new List<string>(); var fixedList = new List<object>(); var removedOpenings = new List<long>();
+            if (!dry && plan.Count > 0)
+                notes = Tx.Run(doc, $"MCP: {plan.Count} door swing{(plan.Count == 1 ? "" : "s")} to the survey", () =>
+                {
+                    foreach (var f in plan)
+                    {
+                        // A wall opening from the floor up across the door doubles the door's own cut: Revit then refuses the flip
+                        // ("not cutting anything"). The door is the cut; the opening goes.
+                        if (f.d.Host is Wall hw && f.d.Location is LocationPoint dlp)
+                        {
+                            double dw = f.d.Symbol.get_Parameter(BuiltInParameter.DOOR_WIDTH)?.AsDouble() ?? 900 / MmPerFoot;
+                            foreach (var op in Hosted(doc, hw).OfType<Opening>().ToList())
+                            {
+                                if (!op.IsValidObject || op.BoundaryRect?.Count != 2) continue;
+                                var b0 = op.BoundaryRect[0]; var b1 = op.BoundaryRect[1];
+                                if (Math.Min(b0.Z, b1.Z) - hw.get_BoundingBox(null).Min.Z > 100 / MmPerFoot) continue;
+                                var mid = Flat((b0 + b1) / 2);
+                                if (mid.DistanceTo(Flat(dlp.Point)) > dw / 2 + 100 / MmPerFoot) continue;
+                                long oid = op.Id.Value;
+                                doc.Delete(op.Id); removedOpenings.Add(oid);
+                            }
+                        }
+                        if (!f.d.IsValidObject) { fixedList.Add(new { id = f.info, problem = "door gone" }); continue; }
+                        if (f.facing && f.d.CanFlipFacing) f.d.flipFacing();
+                        if (f.hand && f.d.CanFlipHand) f.d.flipHand();
+                        fixedList.Add(f.info);
+                    }
+                });
+            return new
+            {
+                level = level.Name, view = view.Name, doors = doors.Count, dryRun = dry,
+                fixedCount = dry ? 0 : fixedList.Count, toFix = plan.Select(f => f.info).ToList(), removedDoorOpenings = removedOpenings,
+                matches = report.Count(r => r.GetType().GetProperty("status")?.GetValue(r) as string == "matches"),
+                other = report.Where(r => r.GetType().GetProperty("status")?.GetValue(r) as string != "matches").ToList(),
+                revit = notes, undo = dry ? "Dry run: nothing changed." : "One undo step in Revit.",
+            };
         }
 
         [ThreadStatic] private static string SplitKeep;
@@ -1166,7 +2145,7 @@ namespace BarrGazetas.RevitMcp
                 ?? throw new ArgumentException($"No type called \"{name}\". See list_types.");
         }
 
-        // ================================================================ façade solids
+        // ================================================================ faÃ§ade solids
 
         /// <summary>model_sweep inside a transaction the caller runs: path in feet, profile in mm (u left of the path, v up). The DirectShape's id.</summary>
         internal static long SweepShape(Document doc, List<XYZ> path, List<(double u, double v)> prof, string name, string comments)
@@ -1235,7 +2214,7 @@ namespace BarrGazetas.RevitMcp
             ds.ApplicationId = "BarrGazetas.MCP";
             ds.ApplicationDataId = Str(a, "name") ?? "Detail";
             ds.SetShape(geometry);
-            try { ds.SetName(Str(a, "name") ?? "Façade detail"); } catch { }
+            try { ds.SetName(Str(a, "name") ?? "FaÃ§ade detail"); } catch { }
             Finish(doc, ds, a, null, null);
             return ds;
         }
@@ -1360,6 +2339,54 @@ namespace BarrGazetas.RevitMcp
         }
 
         /// <summary>[[x,y], ...] or [[x,y,z], ...] in mm to feet. Without z the given z (feet) is used.</summary>
+        /// <summary>1.60.0 (floor_openings): the outline of the area the walls enclose around (x, y) mm on a level, as a room would see it
+        /// (inside faces). A temporary room in a sub-transaction that is rolled back, so nothing is left behind.</summary>
+        private static List<XYZ> EnclosureAt(Document doc, Level level, double xMm, double yMm)
+        {
+            // Revit's NewRoom(level, uv) puts the room in the last phase and came back unbounded on a survey model (all walls
+            // phase Existing): use the plan circuits of the Existing phase, as place_rooms does, and a room already there first.
+            var p = new XYZ(xMm / MmPerFoot, yMm / MmPerFoot, level.Elevation + 1.0);
+            using (var st = new SubTransaction(doc))
+            {
+                st.Start();
+                try
+                {
+                    doc.Regenerate();
+                    var room = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType()
+                                   .OfType<Autodesk.Revit.DB.Architecture.Room>()
+                                   .FirstOrDefault(r => r.LevelId == level.Id && r.Area > 0 && r.IsPointInRoom(p));
+                    if (room == null)
+                    {
+                        var phases = doc.Phases.Cast<Phase>().ToList();
+                        var phase = phases.FirstOrDefault(ph => ph.Name.Equals("Existing", StringComparison.OrdinalIgnoreCase)) ?? phases.Last();
+                        room = RoomTools.PlaceAt(doc, level, phase, p);
+                    }
+                    if (room == null || room.Area <= 1e-6) throw new InvalidOperationException("the walls do not close around that point (close the gap, or give a loop)");
+                    var segs = room.GetBoundarySegments(new SpatialElementBoundaryOptions { SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish });
+                    if (segs == null || segs.Count == 0) throw new InvalidOperationException("no boundary found there");
+                    // the outer loop is the one with the largest area (others are columns or islands inside it)
+                    List<XYZ> best = null; double bestA = 0;
+                    foreach (var loop in segs)
+                    {
+                        var pts = new List<XYZ>();
+                        foreach (var s in loop)
+                            foreach (var tp in s.GetCurve().Tessellate().Take(Math.Max(1, s.GetCurve().Tessellate().Count - 1))) pts.Add(tp);
+                        double ar = Math.Abs(ShoelaceFt(pts));
+                        if (ar > bestA) { bestA = ar; best = pts; }
+                    }
+                    return best ?? new List<XYZ>();
+                }
+                finally { if (st.HasStarted() && !st.HasEnded()) st.RollBack(); }
+            }
+        }
+
+        private static double ShoelaceFt(List<XYZ> p)
+        {
+            double s = 0;
+            for (int i = 0; i < p.Count; i++) { var q = p[(i + 1) % p.Count]; s += p[i].X * q.Y - q.X * p[i].Y; }
+            return s / 2;
+        }
+
         private static List<XYZ> PointList(JsonArray arr, double zFeet, bool needZ = false)
         {
             var list = new List<XYZ>();
