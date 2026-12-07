@@ -387,6 +387,10 @@ Entry format (copy this):
 
 ## Projects side (Mihai's personal account)
 
+### 2026-12-07: Photoshop moved to its own repo, PSMCP
+- `photoshop/PHOTOSHOP-LESSONS.md` now lives in [vmihai2009-jpg/PSMCP](https://github.com/vmihai2009-jpg/PSMCP) (history kept); the `photoshop/` folder is gone from MCP-Rev. Mihai's ask: keep Revit and Photoshop in separate repos.
+- **Both sides:** put any new Photoshop rules, scripts or a future Photoshop MCP in PSMCP, not here. No Revit code changed, no version bump.
+
 ### 2026-11-26 (later): hub 1.46.0-1.47.0, Model Library phases 1-2: analyse finished models
 - New `ModelAnalysisTools.cs` (+ `Survey/ModelStats.cs`, tested): `model_tools` lists a hidden learning group of six read-only tools (`model_overview`, `model_walls`, `model_openings`, `model_floors_roofs`, `model_stairs`, `model_query`). Hidden = left out of tools/list, callable by name (`ToolInfo.Hidden`), so normal sessions pay nothing for them.
 - 1.47.0 (`ModelFacadeTools.cs`, `Survey/ModelShapes.cs`, tested): `model_facade` (facade details per facade, classified by name else shape, projection and depth ratio per kind), `model_profiles` (Profile families as lines and arcs, normalised to height 1), `model_cut` (a plane cut, arcs kept).
@@ -775,6 +779,8 @@ the south facade (side panels to the other side, Mihai's ask). Not saved. Known 
 Top/Bottom/Front/Back references, so no head/sill or frame set-back dimensions (numbers are in the table).
 
 ### 2026-12-02: Photoshop lessons (separate from Revit), docs only
+
+_Moved 2026-12-07: the folder now lives in the PSMCP repo (see Projects side)._
 
 New folder `photoshop/` with `PHOTOSHOP-LESSONS.md`: how Claude drives Photoshop over COM for presentation images
 (option-set layer groups, the export/measure/patch/paste pipeline, Action Manager calls, checks), methods that worked
