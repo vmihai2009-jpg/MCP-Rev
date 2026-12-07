@@ -225,7 +225,7 @@ namespace BarrGazetas.RevitMcp
                 InputSchema = Schema(Import.With(
                     ("mode", S("string", "acquire_from_import or set_base_points"), true),
                     ("survey_point", Obj("{ east_west_mm, north_south_mm, elevation_mm }"), false),
-                    ("project_base_point", Obj("{ east_west_mm, north_south_mm, elevation_mm, angle_to_true_north_deg }"), false),
+                    ("project_base_point", Obj("{ east_west_mm, north_south_mm, elevation_mm, angle_to_true_north_deg } (these re-base the SHARED coordinates), or { move_to_level: name } / { move_to_internal_z_mm }: move the point itself so that level reads 0, shared coordinates (AOD, geolocation) unchanged and checked"), false),
                     ("confirm", S("boolean", "Needed for acquire_from_import"), false))),
                 Run = (app, a) =>
                 {
@@ -258,6 +258,26 @@ namespace BarrGazetas.RevitMcp
                                 var v = bp.IsShared ? sp : pbp;
                                 if (v == null) continue;
                                 string what = bp.IsShared ? "survey point" : "project base point";
+                                // 1.65.16: move the point itself to a level (or an internal Z) without touching the shared
+                                // coordinates, so a level reads 0 while AOD and geolocation stay. Setting elevation_mm here
+                                // instead re-bases the shared coordinates (1 James St: GF 0 attempt shifted AOD by -7670).
+                                double? toZ = Args.Dbl(v, "move_to_internal_z_mm") is double zz ? zz / Mm : (double?)null;
+                                // Level.Elevation is measured from the level type's elevation base (1 James St: survey point, gave
+                                // 21590 for GF and put the PBP at 50.85 AOD); ProjectElevation is from the PBP, so internal Z = that + PBP Z
+                                if (Args.Str(v, "move_to_level") is string lvName)
+                                    toZ = (new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault(l => string.Equals(l.Name, lvName, StringComparison.OrdinalIgnoreCase))
+                                           ?? throw new ArgumentException($"No level '{lvName}'.")).ProjectElevation + bp.Position.Z;
+                                if (toZ is double tz)
+                                {
+                                    var before = doc.ActiveProjectLocation.GetProjectPosition(XYZ.Zero);
+                                    bool wasClipped = bp.Clipped; if (wasClipped) bp.Clipped = false;
+                                    ElementTransformUtils.MoveElement(doc, bp.Id, new XYZ(0, 0, tz - bp.Position.Z));
+                                    if (wasClipped) bp.Clipped = true;
+                                    var after = doc.ActiveProjectLocation.GetProjectPosition(XYZ.Zero);
+                                    if (Math.Abs(after.Elevation - before.Elevation) > 1e-6 || Math.Abs(after.EastWest - before.EastWest) > 1e-6 || Math.Abs(after.NorthSouth - before.NorthSouth) > 1e-6 || Math.Abs(after.Angle - before.Angle) > 1e-9)
+                                    { t.RollBack(); throw new InvalidOperationException("Moving the project base point changed the shared coordinates; rolled back, nothing changed."); }
+                                    continue;
+                                }
                                 if (!bp.IsShared && (Args.Dbl(v, "east_west_mm") != null || Args.Dbl(v, "north_south_mm") != null))
                                 {
                                     // Parameter Set on E/W, N/S returns false without an error on a real project (1 James St, 2026-12-07):
