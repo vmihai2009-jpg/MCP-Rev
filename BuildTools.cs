@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Structure;
+using Autodesk.Revit.DB.Architecture;
 using Autodesk.Revit.UI;
 
 namespace BarrGazetas.RevitMcp
@@ -449,11 +450,15 @@ namespace BarrGazetas.RevitMcp
                     ("type_name", "string", "Or a floor type", false),
                     ("replace_id", "integer", "A floor to replace", false),
                     ("comments", "string", "Comments (default MCP)", false),
-                    ("phase", "string", "Phase created (default Existing)", false)),
+                    ("phase", "string", "Phase created (default Existing)", false),
+                    ("slope_from", "number[]", "Ramp / fall: [x,y] model mm where the top is at offset_mm (on or inside the outline)", false),
+                    ("slope_to", "number[]", "[x,y] model mm the slope runs to", false),
+                    ("rise_mm", "number", "How much higher the top is at slope_to than at slope_from (negative = lower)", false)),
                 Run = (app, a) =>
                 {
                     var doc = Writable(app);
                     var loops = Loops(a, "loops", 0);
+                    var sf = Numbers(a, "slope_from"); var st = Numbers(a, "slope_to"); double rise = Dbl(a, "rise_mm") ?? 0;
                     if (loops.Count == 0) throw new ArgumentException("loops is needed: [[[x,y],[x,y],[x,y],...]] in model mm.");
                     Floor old = Long(a, "replace_id") is long rid ? doc.GetElement(new ElementId(rid)) as Floor ?? throw new ArgumentException($"{rid} is not a floor.") : null;
                     Level level = Str(a, "level") is string ln ? FindLevel(doc, ln) : old != null ? doc.GetElement(old.LevelId) as Level : throw new ArgumentException("level is needed.");
@@ -465,14 +470,125 @@ namespace BarrGazetas.RevitMcp
                         else if (Dbl(a, "thickness_mm") is double t) ft = FloorTypeOf(doc, t);
                         else if (old != null) ft = old.FloorType;
                         else ft = FloorTypeOf(doc, 300);
-                        var f = Floor.Create(doc, loops, ft.Id, level.Id);
                         double offset = Dbl(a, "offset_mm") ?? (old != null ? old.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM).AsDouble() * MmPerFoot : 0);
+                        Floor f;
+                        if (sf.Count == 2 && st.Count == 2 && Math.Abs(rise) > 0.1)
+                        {
+                            // Revit's slope arrow rises from tail to head, with the floor's offset at the tail: put the tail at the low end
+                            var lo = rise > 0 ? sf : st; var hi = rise > 0 ? st : sf;
+                            if (rise < 0) offset += rise;
+                            var tail = new XYZ(lo[0] / MmPerFoot, lo[1] / MmPerFoot, level.Elevation);
+                            var head = new XYZ(hi[0] / MmPerFoot, hi[1] / MmPerFoot, level.Elevation);
+                            double run = tail.DistanceTo(head) * MmPerFoot;
+                            if (run < 10) throw new ArgumentException("slope_from and slope_to are too close.");
+                            f = Floor.Create(doc, loops, ft.Id, level.Id, false, Line.CreateBound(tail, head), Math.Abs(rise) / run);
+                        }
+                        else f = Floor.Create(doc, loops, ft.Id, level.Id);
                         f.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM).Set(offset / MmPerFoot);
                         Finish(doc, f, a, old?.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString(), old);
                         if (old != null) doc.Delete(old.Id);
                         newId = f.Id.Value;
                     });
                     return new { floor_id = newId, replaced = old?.Id.Value, revit = notes, undo = "One undo step in Revit." };
+                }
+            };
+
+            yield return new RevitTool
+            {
+                Name = "fit_view_crop",
+                Write = true,
+                Description = "Fit views' crop boxes to the model (walls, floors, roofs, windows, doors, columns, generic models, railings) as seen in each view, plus margin_mm: " +
+                              "elevations and sections cropped to a band, plans cropped too tight. z_from_mm / z_to_mm (model) limit the height range. " +
+                              "Changes only the crop box (never the view template). One undo step.",
+                InputSchema = McpServer.Obj(
+                    ("view_ids", "integer[]", "Views to fit", true),
+                    ("margin_mm", "number", "Space round the model (default 1500)", false),
+                    ("z_from_mm", "number", "Lowest model height to show", false),
+                    ("z_to_mm", "number", "Highest model height to show", false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    var ids = (a["view_ids"] as JsonArray)?.Select(n => (long)n).ToList() ?? new List<long>();
+                    double m = (Dbl(a, "margin_mm") ?? 1500) / MmPerFoot;
+                    var cats = new[] { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Floors, BuiltInCategory.OST_Roofs, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Doors,
+                                       BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_GenericModel, BuiltInCategory.OST_StairsRailing };
+                    var boxes = new FilteredElementCollector(doc).WherePasses(new ElementMulticategoryFilter(cats)).WhereElementIsNotElementType()
+                        .Select(e => e.get_BoundingBox(null)).Where(b => b != null).ToList();
+                    double? zf = Dbl(a, "z_from_mm") is double z0 ? z0 / MmPerFoot : null, zt = Dbl(a, "z_to_mm") is double z1 ? z1 / MmPerFoot : null;
+                    var res = new List<object>();
+                    var notes = Tx.Run(doc, "MCP: fit view crops", () =>
+                    {
+                        foreach (var id in ids)
+                        {
+                            if (doc.GetElement(new ElementId(id)) is not View v || v.IsTemplate) { res.Add(new { view = id, problem = "not a view" }); continue; }
+                            if (v is ViewSheet || Args.Bool(a, "off") == true)
+                            {
+                                // a sheet has no model crop: switch any crop off (undoes a crop set on a sheet by mistake)
+                                try { v.CropBoxActive = false; v.CropBoxVisible = false; } catch (Exception) { }
+                                res.Add(new { view = id, name = v.Name, crop = "off" }); continue;
+                            }
+                            var cb = v.CropBox; var inv = cb.Transform.Inverse;
+                            double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+                            foreach (var b in boxes)
+                            {
+                                double bz0 = zf.HasValue ? Math.Max(b.Min.Z, zf.Value) : b.Min.Z, bz1 = zt.HasValue ? Math.Min(b.Max.Z, zt.Value) : b.Max.Z;
+                                if (bz1 < bz0) continue;
+                                for (int k = 0; k < 8; k++)
+                                {
+                                    var p = inv.OfPoint(new XYZ((k & 1) == 0 ? b.Min.X : b.Max.X, (k & 2) == 0 ? b.Min.Y : b.Max.Y, (k & 4) == 0 ? bz0 : bz1));
+                                    x0 = Math.Min(x0, p.X); x1 = Math.Max(x1, p.X); y0 = Math.Min(y0, p.Y); y1 = Math.Max(y1, p.Y);
+                                }
+                            }
+                            if (x0 > x1) { res.Add(new { view = id, problem = "no model in range" }); continue; }
+                            var nb = new BoundingBoxXYZ { Transform = cb.Transform, Min = new XYZ(x0 - m, y0 - m, cb.Min.Z), Max = new XYZ(x1 + m, y1 + m, cb.Max.Z) };
+                            v.CropBoxActive = true; v.CropBox = nb;
+                            // the viewport keeps its old centre, so a bigger crop runs off the sheet: re-centre it in the drawing area (left of the title panel)
+                            doc.Regenerate();
+                            foreach (var vp in new FilteredElementCollector(doc).OfClass(typeof(Viewport)).Cast<Viewport>().Where(p => p.ViewId == v.Id))
+                                if (doc.GetElement(vp.SheetId) is ViewSheet sh)
+                                    { vp.SetBoxCenter(new XYZ(sh.Outline.Min.U + 0.45 * (sh.Outline.Max.U - sh.Outline.Min.U), sh.Outline.Min.V + 0.55 * (sh.Outline.Max.V - sh.Outline.Min.V), 0)); vp.LabelOffset = new XYZ(0, -8 / MmPerFoot, 0); }
+                            res.Add(new { view = id, name = v.Name, widthMm = Math.Round((x1 - x0 + 2 * m) * MmPerFoot), heightMm = Math.Round((y1 - y0 + 2 * m) * MmPerFoot) });
+                        }
+                    });
+                    return new { views = res, revit = notes, undo = "One undo step in Revit." };
+                }
+            };
+
+            yield return new RevitTool
+            {
+                Name = "create_railing",
+                Write = true,
+                Description = "Make a railing (balustrade, handrail, guard rail) along a path of points in model mm on a level: a terrace edge, a balcony, a stair well. " +
+                              "type_name picks a railing type (default: one whose name has 'Handrail' or 'Guard', else the first). One undo step.",
+                InputSchema = McpServer.Obj(
+                    ("path", "array", "[[x,y], [x,y], ...] model mm, 2 or more points", true),
+                    ("level", "string", "Level", true),
+                    ("offset_mm", "number", "Base above the level (default 0)", false),
+                    ("type_name", "string", "Railing type name (or part of it)", false),
+                    ("comments", "string", "", false), ("phase", "string", "", false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    var pts = PointList(a["path"] as JsonArray, 0);
+                    if (pts.Count < 2) throw new ArgumentException("path needs at least 2 points.");
+                    var level = FindLevel(doc, Str(a, "level"));
+                    var types = new FilteredElementCollector(doc).OfClass(typeof(RailingType)).Cast<RailingType>().ToList();
+                    if (types.Count == 0) throw new ArgumentException("No railing type is loaded in this project.");
+                    string want = Str(a, "type_name");
+                    var rt = want != null ? types.FirstOrDefault(t => t.Name.IndexOf(want, StringComparison.OrdinalIgnoreCase) >= 0) ?? throw new ArgumentException($"No railing type like '{want}'. Types: {string.Join(", ", types.Select(t => t.Name))}")
+                           : types.FirstOrDefault(t => t.Name.IndexOf("Handrail", StringComparison.OrdinalIgnoreCase) >= 0 || t.Name.IndexOf("Guard", StringComparison.OrdinalIgnoreCase) >= 0) ?? types[0];
+                    long id = 0;
+                    var notes = Tx.Run(doc, "MCP: make railing", () =>
+                    {
+                        var cl = new CurveLoop();
+                        for (int i = 0; i + 1 < pts.Count; i++)
+                            cl.Append(Line.CreateBound(new XYZ(pts[i].X, pts[i].Y, level.Elevation), new XYZ(pts[i + 1].X, pts[i + 1].Y, level.Elevation)));
+                        var r = Railing.Create(doc, cl, rt.Id, level.Id);
+                        if (Dbl(a, "offset_mm") is double off) r.get_Parameter(BuiltInParameter.STAIRS_RAILING_HEIGHT_OFFSET)?.Set(off / MmPerFoot);
+                        Finish(doc, r, a, null, null);
+                        id = r.Id.Value;
+                    });
+                    return new { railing_id = id, type = rt.Name, revit = notes, undo = "One undo step in Revit." };
                 }
             };
 

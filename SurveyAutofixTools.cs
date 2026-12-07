@@ -1,4 +1,4 @@
-// 1.7.0: survey_autofix. Per floor, the deterministic fixes the 1:1 prompt used to make one call at a time:
+﻿// 1.7.0: survey_autofix. Per floor, the deterministic fixes the 1:1 prompt used to make one call at a time:
 // walls fitted to the DWG (moderate confidence), windows given the sill and head their S/H labels say and the width
 // and place the plan's reveals say, windows the elevations draw that the model lacks placed, gaps in window columns
 // from Survey to Revit's review list filled. Then the floor is scored again and only what still fails comes back.
@@ -152,11 +152,11 @@ namespace BarrGazetas.RevitMcp
                         modelJambs[f["id"].GetValue<string>()] = (j, fl);
                     }
 
-                    var files = new List<string>();
+                    var files = new List<string>(); var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // files named outright are elevations whatever their title
                     foreach (var p in Args.Strings(a, "paths"))
                     {
                         if (Directory.Exists(p)) files.AddRange(Directory.GetFiles(p, "*.dwg").Concat(Directory.GetFiles(p, "*.dxf")));
-                        else if (File.Exists(p)) files.Add(p);
+                        else if (File.Exists(p)) { files.Add(p); named.Add(p); }
                     }
                     if (files.Count == 0) throw new ArgumentException("No DWG or DXF found at those paths.");
 
@@ -166,7 +166,7 @@ namespace BarrGazetas.RevitMcp
                     {
                         DwgContent file;
                         try { file = DwgFile.Read(path); } catch (Exception ex) { skipped.Add($"{Path.GetFileName(path)}: {ex.Message}"); continue; }
-                        bool isElevation = Path.GetFileName(path).IndexOf("elev", StringComparison.OrdinalIgnoreCase) >= 0
+                        bool isElevation = named.Contains(path) || Path.GetFileName(path).IndexOf("elev", StringComparison.OrdinalIgnoreCase) >= 0
                             || file.Texts.Any(t => t.Value != null && t.Value.TrimStart().StartsWith("Elevation", StringComparison.OrdinalIgnoreCase));
                         if (!isElevation) { skipped.Add($"{Path.GetFileName(path)}: no elevation title"); continue; }
                         var win = file.Lines.Where(l => DwgFile.LayerMatches(l.Layer, new[] { "*Window*" })).ToList();

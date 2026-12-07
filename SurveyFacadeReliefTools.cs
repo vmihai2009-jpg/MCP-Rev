@@ -17,6 +17,66 @@ namespace BarrGazetas.RevitMcp
 
         public static IEnumerable<RevitTool> FacadeReliefTools()
         {
+            // 1.65.4: 1 James St 6F piers. Mihai: "check the details on the facade to match, model those details". The plan draws
+            // each pier's nib and tapered fin; walls cannot taper and DirectShapes are not editable, so each outline becomes a
+            // Generic Model family (the outline extruded, Shaft Base / Shaft Height parameters), identical outlines sharing one.
+            yield return new RevitTool
+            {
+                Name = "plan_family",
+                Write = true,
+                Description = "Editable vertical pieces from plan outlines (piers, nibs, fins, pilasters, column casings the survey plan draws): each outline (model mm) becomes " +
+                              "a Generic Model family, its outline extruded from base_mm to top_mm above the level (Shaft Base / Shaft Height parameters, Material), " +
+                              "placed at the outline's centre; identical outlines share one family. name prefixes the family names. One undo step.",
+                InputSchema = Schema(
+                    ("items", S("array", "[{outline: [[x,y],...] model mm, level, base_mm?, top_mm (above the level), comments?}]"), true),
+                    ("name", S("string", "Family name prefix (default 'BG Plan Piece')"), false)),
+                Run = (app, a) =>
+                {
+                    var doc = Writable(app);
+                    string prefix = Args.Str(a, "name") ?? "BG Plan Piece";
+                    string folder = Path.Combine(ReportsFolder(doc), "detail-families");
+                    var built = new Dictionary<string, string>();
+                    var toPlace = new List<(string fam, string path, XYZ at, Level level, string comments)>();
+                    var problems = new List<string>();
+                    foreach (var it in (a["items"] as JsonArray)?.OfType<JsonObject>() ?? Enumerable.Empty<JsonObject>())
+                    {
+                        var ring = (it["outline"] as JsonArray)?.OfType<JsonArray>().Select(p => new Pt((double)p[0], (double)p[1])).ToList();
+                        if (ring == null || ring.Count < 3) { problems.Add("an item has no outline"); continue; }
+                        var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault(l => l.Name == (string)it["level"]);
+                        if (level == null) { problems.Add($"no level '{it["level"]}'"); continue; }
+                        double z0 = it["base_mm"] is JsonNode b ? (double)b : 0, z1 = it["top_mm"] is JsonNode tp ? (double)tp : 3000;
+                        double cx = ring.Average(q => q.X), cy = ring.Average(q => q.Y);
+                        var local = ring.Select(q => new Pt(Math.Round(q.X - cx), Math.Round(q.Y - cy))).ToList();
+                        string key = string.Join(";", local.Select(q => $"{q.X:0},{q.Y:0}")) + $"@{z0:0}-{z1:0}";
+                        if (!built.TryGetValue(key, out var fam))
+                        {
+                            fam = $"{prefix} {built.Count + 1:00} {Math.Round(local.Max(q => q.X) - local.Min(q => q.X))}x{Math.Round(local.Max(q => q.Y) - local.Min(q => q.Y))}";
+                            try { DetailFamilyBuilder.BuildVertical(app, local, z0, z1, 1, Path.Combine(folder, fam + ".rfa")); built[key] = fam; }
+                            catch (Exception ex) { problems.Add($"{fam}: {McpServer.Unwrap(ex).Message}"); continue; }
+                        }
+                        toPlace.Add((fam, Path.Combine(folder, fam + ".rfa"), new XYZ(cx / 304.8, cy / 304.8, 0), level, (string)it["comments"] ?? $"MCP|plan_family|{fam}"));
+                    }
+                    var ids = new List<long>();
+                    var revit = BuildTools.Tx.Run(doc, "MCP: plan families", () =>
+                    {
+                        foreach (var p in toPlace)
+                        {
+                            try
+                            {
+                                if (!doc.LoadFamily(p.path, new Overwrite(), out Family f)) f = new FilteredElementCollector(doc).OfClass(typeof(Family)).Cast<Family>().First(x => x.Name == p.fam);
+                                var sym = f.GetFamilySymbolIds().Select(id => doc.GetElement(id)).OfType<FamilySymbol>().First();
+                                if (!sym.IsActive) sym.Activate();
+                                var fi = doc.Create.NewFamilyInstance(p.at, sym, p.level, Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+                                fi.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(p.comments);
+                                ids.Add(fi.Id.Value);
+                            }
+                            catch (Exception ex) { problems.Add($"{p.fam}: {McpServer.Unwrap(ex).Message}"); }
+                        }
+                    });
+                    return new { placed = ids.Count, families = built.Count, ids, problems = problems.Count > 0 ? problems : null, revit, undo = "One undo step in Revit." };
+                }
+            };
+
             yield return new RevitTool
             {
                 Name = "facade_columns",
@@ -1081,6 +1141,10 @@ namespace BarrGazetas.RevitMcp
             var winLines = lines.Where(l => Is(l.Layer, winRole, new[] { "*Window*" })).ToList();
             var heights = ElevationFit.Heights(file.Texts.Where(t => ElevationFit.IsLevelText(t, Is(t.Layer, levelRole, new[] { "*Level*" })) && t.At.Y >= yMin && t.At.Y <= yMax),
                                                lines.Where(l => ElevationFit.IsLevelLine(l, Is(l.Layer, levelRole, new[] { "*Level*" }), file.Texts)), xMin, xMax);
+            // 1.65.14: an entry may fix the height too (a sheet with no level marks drawn on the same datum as a sibling sheet
+            // that has them): height above datum = sheet y + height_offset_mm
+            if (Args.Dbl(spec, "height_offset_mm") is double fixedH)
+                heights = new HeightFit { A = 1, B = fixedH, Marks = 0, Note = "height fixed by the index entry (height_offset_mm)" };
             double datumMm = doc.ActiveProjectLocation.GetProjectPosition(XYZ.Zero).Elevation * Mm;
             var inserts = new List<double>();
             foreach (var cat in new[] { BuiltInCategory.OST_Windows, BuiltInCategory.OST_Doors })

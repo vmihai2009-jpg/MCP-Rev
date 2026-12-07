@@ -127,6 +127,7 @@ namespace BarrGazetas.RevitMcp
                     ("levels", Arr("string", "Only walls on these floors (default all)"), false)),
                 Run = (app, a) =>
                 {
+                    try {
                     var doc = Doc(app);
                     var pp = doc.ActiveProjectLocation.GetProjectPosition(XYZ.Zero);
                     var wanted = Args.Strings(a, "levels");
@@ -230,6 +231,7 @@ namespace BarrGazetas.RevitMcp
                         ["saved"] = file2,
                         ["note"] = "line runs left to right as seen from outside, as an elevation is drawn: give the id to dwg_elevation (facade) and along_direction 1.",
                     };
+                    } catch (Exception ex) when (!(ex is ArgumentException)) { throw new InvalidOperationException($"facade_list: {ex.Message} {ex.StackTrace?.Split('\n').FirstOrDefault(l => l.Contains(".cs:"))?.Trim()}", ex); }
                 }
             };
         }

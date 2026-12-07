@@ -409,6 +409,10 @@ namespace BarrGazetas.RevitMcp
         /// and every elevation "would read mirrored". Falls back to the walls' middle when no slab decides.</summary>
         private static (double nx, double ny) Outward(Document doc, ElevFrame fr)
         {
+            // 1.65.14: the frame's line is facade_list's, left to right SEEN FROM OUTSIDE, so outside is to its right:
+            // (Uy, -Ux). The slab probe below picked the wrong side at 1 James Street (basement slabs under the pavement
+            // outnumber the floors inside a lightwell edge), so Survey F6 looked at Bird Street from the east.
+            if (fr.Length > 0) return (fr.Uy, -fr.Ux);
             double nx = -fr.Uy, ny = fr.Ux;
             try
             {
