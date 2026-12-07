@@ -258,6 +258,22 @@ namespace BarrGazetas.RevitMcp
                                 var v = bp.IsShared ? sp : pbp;
                                 if (v == null) continue;
                                 string what = bp.IsShared ? "survey point" : "project base point";
+                                if (!bp.IsShared && (Args.Dbl(v, "east_west_mm") != null || Args.Dbl(v, "north_south_mm") != null))
+                                {
+                                    // Parameter Set on E/W, N/S returns false without an error on a real project (1 James St, 2026-12-07):
+                                    // move the shared coordinates through the active ProjectLocation instead, at the PBP's own position.
+                                    var loc = doc.ActiveProjectLocation;
+                                    var at = bp.Position;
+                                    var cur = loc.GetProjectPosition(at);
+                                    double? dg = Args.Dbl(v, "angle_to_true_north_deg");
+                                    var np = new ProjectPosition(
+                                        (Args.Dbl(v, "east_west_mm") is double ew) ? ew / Mm : cur.EastWest,
+                                        (Args.Dbl(v, "north_south_mm") is double ns) ? ns / Mm : cur.NorthSouth,
+                                        (Args.Dbl(v, "elevation_mm") is double el) ? el / Mm : cur.Elevation,
+                                        dg is double d0 ? -d0 * Math.PI / 180 : cur.Angle);
+                                    loc.SetProjectPosition(at, np);
+                                    continue;
+                                }
                                 SetLength(bp, BuiltInParameter.BASEPOINT_EASTWEST_PARAM, Args.Dbl(v, "east_west_mm"), warnings, what + " E/W");
                                 SetLength(bp, BuiltInParameter.BASEPOINT_NORTHSOUTH_PARAM, Args.Dbl(v, "north_south_mm"), warnings, what + " N/S");
                                 SetLength(bp, BuiltInParameter.BASEPOINT_ELEVATION_PARAM, Args.Dbl(v, "elevation_mm"), warnings, what + " elevation");
@@ -712,7 +728,7 @@ namespace BarrGazetas.RevitMcp
             if (mm == null) return;
             var p = e.get_Parameter(bip);
             if (p == null || p.IsReadOnly) { warnings.Add(label + " is read-only (is the point clipped or pinned? Unclip it first)."); return; }
-            p.Set(mm.Value / Mm);
+            if (!p.Set(mm.Value / Mm)) warnings.Add(label + ": Revit refused the value.");
         }
 
         // ---------- documents ----------

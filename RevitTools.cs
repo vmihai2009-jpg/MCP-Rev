@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -536,11 +536,12 @@ namespace BarrGazetas.RevitMcp
                     var ids = Ids(doc, a, "element_ids", out var missing);
                     if (ids.Count == 0) throw new ArgumentException("None of those elements exist.");
                     double dx = Dbl(a, "dx") ?? 0, dy = Dbl(a, "dy") ?? 0, dz = Dbl(a, "dz") ?? 0;
-                    if (Math.Abs(dx) + Math.Abs(dy) + Math.Abs(dz) < 0.5) throw new ArgumentException("Give a distance: dx, dy and/or dz in mm.");
+                    double rot = Dbl(a, "rotate_deg") ?? 0; var ab = (a?["about_mm"] as System.Text.Json.Nodes.JsonArray)?.Select(v => (double)v).ToArray() ?? new double[] { 0, 0 };
+                    if (Math.Abs(dx) + Math.Abs(dy) + Math.Abs(dz) < 0.5 && Math.Abs(rot) < 1e-9) throw new ArgumentException("Give a distance: dx, dy and/or dz in mm, or rotate_deg.");
                     var pinned = ids.Where(id => doc.GetElement(id).Pinned).Select(id => id.Value).ToList();
                     if (pinned.Count > 0) throw new InvalidOperationException("Pinned, so not moved: " + string.Join(", ", pinned) + ". Unpin them in Revit first if they should move.");
                     var notes = BuildTools.Tx.Run(doc, $"MCP: move {ids.Count} element{(ids.Count == 1 ? "" : "s")}",
-                        () => ElementTransformUtils.MoveElements(doc, ids, new XYZ(dx / MmPerFoot, dy / MmPerFoot, dz / MmPerFoot)));
+                        () => { if (Math.Abs(rot) > 1e-9) { var c0 = new XYZ(ab[0] / MmPerFoot, ab[1] / MmPerFoot, 0); ElementTransformUtils.RotateElements(doc, ids, Line.CreateBound(c0, c0 + XYZ.BasisZ), rot * Math.PI / 180); } if (Math.Abs(dx) + Math.Abs(dy) + Math.Abs(dz) >= 0.5) ElementTransformUtils.MoveElements(doc, ids, new XYZ(dx / MmPerFoot, dy / MmPerFoot, dz / MmPerFoot)); });
                     return new { moved = ids.Count, notFound = missing, revit = notes, undo = "One undo step in Revit." };
                 }
             };
@@ -768,3 +769,4 @@ namespace BarrGazetas.RevitMcp
             (a[key] as JsonArray)?.OfType<JsonValue>().Select(v => v.ToString()).Where(s => s.Length > 0).ToList() ?? new List<string>();
     }
 }
+

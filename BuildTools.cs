@@ -245,7 +245,9 @@ namespace BarrGazetas.RevitMcp
                     ("width_mm", "number", "New width", false), ("height_mm", "number", "New height", false),
                     ("sill_mm", "number", "New sill above its level", false),
                     ("x", "number", "Slide to this point (projected onto its wall), model mm", false), ("y", "number", "", false),
-                    ("flip_facing", "boolean", "Flip facing", false), ("flip_hand", "boolean", "Flip hand", false)),
+                    ("flip_facing", "boolean", "Flip facing", false), ("flip_hand", "boolean", "Flip hand", false),
+                    ("facing_to", "number[]", "[x, y] model mm: flip so the facing side points towards this point", false),
+                    ("hand_to", "number[]", "[x, y] model mm: flip so the hand side points towards this point", false)),
                 Run = (app, a) =>
                 {
                     var doc = Writable(app);
@@ -271,9 +273,25 @@ namespace BarrGazetas.RevitMcp
                         }
                         if (Bool(a, "flip_facing") == true && fi.CanFlipFacing) fi.flipFacing();
                         if (Bool(a, "flip_hand") == true && fi.CanFlipHand) fi.flipHand();
+                        // 1.65.2: aim the facing / hand side at a point (e.g. a survey door's swing side and hinge)
+                        if (fi.Location is LocationPoint lq)
+                        {
+                            if (a["facing_to"] is JsonArray ft && ft.Count >= 2 && fi.CanFlipFacing)
+                            {
+                                var d = new XYZ((double)ft[0] / MmPerFoot - lq.Point.X, (double)ft[1] / MmPerFoot - lq.Point.Y, 0);
+                                if (fi.FacingOrientation.DotProduct(d) < 0) fi.flipFacing();
+                            }
+                            if (a["hand_to"] is JsonArray ht && ht.Count >= 2 && fi.CanFlipHand)
+                            {
+                                var d = new XYZ((double)ht[0] / MmPerFoot - lq.Point.X, (double)ht[1] / MmPerFoot - lq.Point.Y, 0);
+                                if (fi.HandOrientation.DotProduct(d) < 0) fi.flipHand();
+                            }
+                        }
                     }, canKeepSize: true);
                     var (nw, nh) = InsertSize(doc, fi);
-                    return new { element_id = fi.Id.Value, type = fi.Symbol.Name, widthMm = nw, heightMm = nh, at = (fi.Location as LocationPoint) is LocationPoint p ? Pt(p.Point) : null, revit = notes, undo = "One undo step in Revit." };
+                    return new { element_id = fi.Id.Value, type = fi.Symbol.Name, widthMm = nw, heightMm = nh, at = (fi.Location as LocationPoint) is LocationPoint p ? Pt(p.Point) : null,
+                                 facing = new[] { Math.Round(fi.FacingOrientation.X, 3), Math.Round(fi.FacingOrientation.Y, 3) }, hand = new[] { Math.Round(fi.HandOrientation.X, 3), Math.Round(fi.HandOrientation.Y, 3) },
+                                 revit = notes, undo = "One undo step in Revit." };
                 }
             };
 

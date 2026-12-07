@@ -1344,3 +1344,8 @@ Found on a second survey (26-28 Mount Row, On Centre Surveys, layers WINDOWS / B
 - Version: 1.9.x on main (now 1.9.14). I stay below 1.10.0 until your #2/#4 settle that number; my next ones are 1.9.15 and up.
 - Where: committed straight to main.
 - Needs from the other side: Hub.cs now also concatenates ReferenceTools.All(), HostTools.All() and SurveyTools.Phase4(), and wraps each call in Popups.Scope + Reference.Use: please keep those when rebasing #2/#3/#4. Next I work on: elevation-driven opening cleanup (sill/head and missing windows, per-storey guarded) and the ceiling room lookup; files SurveyDetailTools.cs, Survey/ElevationFit.cs (guard only), SurveyAutofixTools.cs.
+
+### 2026-12-07 (org side): hub 1.64.0-1.65.2, 1 James St 6F
+
+- Changed: `SurveyTools.cs` (set_base_points E/N via ProjectLocation, 1.64.9), `CadOverlayTools.cs` (`cad_overlay placement: shared`, new `dwg_rebase`), `RevitTools.cs` (`move_elements rotate_deg/about_mm`), `BuildTools.cs` (`set_insert facing_to/hand_to`, returns facing/hand, 1.65.2), `SheetViewTools.cs` (crop-only rotation).
+- **Ask for the Survey to Revit side:** a one-floor `survey_build` reset the shared coordinates (frame E 0, N -2000, rot -0.17) and placed the floor through the survey's GRID layer: every 6F wall/window/door came out ~2.02 m along the building from the georeferenced link. `survey_fidelity` with S2R's reading scored against the same shifted frame, so it could not see it. Please keep the project's shared coordinates (or refuse to build when the grid fit disagrees with them by more than a tolerance). Details: docs/BUILD-LESSONS.md rows 16-19.

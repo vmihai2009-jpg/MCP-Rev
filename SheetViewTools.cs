@@ -31,7 +31,8 @@ namespace BarrGazetas.RevitMcp
                     ("sheet_numbers", Arr("string", "Or exact sheet numbers"), false),
                     ("exclude_sheets", Arr("string", "Leave out sheets with this number, or with this text in their name (e.g. \"Original Orientation\")"), false),
                     ("angle_deg", S("number", "Turn, anticlockwise in plan (default 180)"), false),
-                    ("scope_box", S("string", "Scope box to turn (default: the one most of the plans use)"), false),
+                    ("scope_box", S("string", "Scope box to turn (default: the one most of the plans use); \"none\" (1.64): no scope box, each plan's own crop region is turned about the first plan's crop centre"), false),
+                    ("crop_mm", Arr("number", "With scope_box none: [x1, y1, x2, y2] model mm the turned plans' crops are fitted round (default: what each showed before). angle_deg 0 with crop_mm only refits"), false),
                     ("in_place", S("boolean", "Turn that scope box itself: every view using it turns, on any sheet (default false: a turned copy)"), false),
                     ("new_name", S("string", "Name of the turned copy (default \"<scope box> <angle>\")"), false),
                     ("assign_unboxed", S("boolean", "Give plans with no scope box the turned one (default true)"), false),
@@ -77,15 +78,28 @@ namespace BarrGazetas.RevitMcp
 
                     ElementId BoxOf(View v) => v.get_Parameter(BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)?.AsElementId() ?? ElementId.InvalidElementId;
                     var boxes = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_VolumeOfInterest).WhereElementIsNotElementType().ToList();
-                    Element src = Args.Str(a, "scope_box") is string sbn
+                    // 1.64.0: scope_box "none" = no scope box at all: each plan's own crop region is turned about the first plan's crop
+                    // centre (the API cannot make a scope box; plans laid out by level_sheets share one crop, so they still stack).
+                    bool cropOnly = string.Equals(Args.Str(a, "scope_box"), "none", cmp);
+                    Element src = cropOnly ? null : Args.Str(a, "scope_box") is string sbn
                         ? boxes.FirstOrDefault(b => b.Name.Equals(sbn, cmp)) ?? throw new ArgumentException($"No scope box called \"{sbn}\". Scope boxes: {string.Join(", ", boxes.Select(b => b.Name))}.")
                         : targets.Select(t => BoxOf(t.view)).Where(i => i != ElementId.InvalidElementId).GroupBy(i => i.Value).OrderByDescending(g => g.Count())
                                  .Select(g => doc.GetElement(g.First())).FirstOrDefault()
-                          ?? throw new ArgumentException("None of these plans has a scope box: give scope_box.");
-                    string newName = Args.Str(a, "new_name") ?? $"{src.Name} {deg:0}";
-                    var existing = inPlace ? null : boxes.FirstOrDefault(b => b.Name.Equals(newName, cmp));
-                    var sbb = src.get_BoundingBox(null);
-                    var pivot = new XYZ((sbb.Min.X + sbb.Max.X) / 2, (sbb.Min.Y + sbb.Max.Y) / 2, 0);
+                          ?? throw new ArgumentException("None of these plans has a scope box: give scope_box, or scope_box \"none\" to turn each plan's own crop region.");
+                    string newName = Args.Str(a, "new_name") ?? $"{src?.Name ?? "crop"} {deg:0}";
+                    var existing = inPlace || cropOnly ? null : boxes.FirstOrDefault(b => b.Name.Equals(newName, cmp));
+                    XYZ pivot;
+                    if (cropOnly)
+                    {
+                        var cb0 = targets[0].view.CropBox;
+                        var c0p = cb0.Transform.OfPoint((cb0.Min + cb0.Max) / 2);
+                        pivot = new XYZ(c0p.X, c0p.Y, 0);
+                    }
+                    else
+                    {
+                        var sbb = src.get_BoundingBox(null);
+                        pivot = new XYZ((sbb.Min.X + sbb.Max.X) / 2, (sbb.Min.Y + sbb.Max.Y) / 2, 0);
+                    }
                     if (existing != null)
                     {
                         var ebb = existing.get_BoundingBox(null);
@@ -117,14 +131,14 @@ namespace BarrGazetas.RevitMcp
                     double centreShiftMm = 0; int titlesSet = 0; object centreInfo = null; bool frameFromLines = false;
                     var legendAdded = new List<string>();
                     int legendTurned = 0; var legendSheets = new List<string>(); var legendNotes = new List<string>(); string legendName = null;
-                    var srcUsers = targets.Where(t => BoxOf(t.view) == src.Id).ToList();
+                    var srcUsers = cropOnly ? new List<(ViewSheet sheet, Viewport vp, ViewPlan view)>() : targets.Where(t => BoxOf(t.view) == src.Id).ToList();
                     var basis = (srcUsers.Count > 0 ? srcUsers : targets).Select(t => before0[t.vp.Id.Value]).ToList();
                     double Med(IEnumerable<double> xs) { var l = xs.OrderBy(x => x).ToList(); return l.Count % 2 == 1 ? l[l.Count / 2] : (l[l.Count / 2 - 1] + l[l.Count / 2]) / 2; }
                     var stackAt = new XYZ(Med(basis.Select(p => p.X)), Med(basis.Select(p => p.Y)), 0);
 
                     var targetIds = new HashSet<long>(targets.Select(t => t.view.Id.Value));
                     var elsewhere = new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()
-                        .Where(v => !v.IsTemplate && !targetIds.Contains(v.Id.Value) && BoxOf(v) == src.Id).Select(v => v.Name).ToList();
+                        .Where(v => !cropOnly && !v.IsTemplate && !targetIds.Contains(v.Id.Value) && BoxOf(v) == src.Id).Select(v => v.Name).ToList();
 
                     var rows = new JsonArray(); var left = new JsonArray();
                     string boxName = null; long boxId = 0;
@@ -133,8 +147,9 @@ namespace BarrGazetas.RevitMcp
                     {
                         notes = BuildTools.Tx.Run(doc, $"MCP: turn plans {deg:0}", () =>
                         {
-                            Element box;
-                            if (inPlace) { box = src; ElementTransformUtils.RotateElement(doc, src.Id, Line.CreateBound(pivot, pivot + XYZ.BasisZ), ang); }
+                            Element box = null;
+                            if (cropOnly) { }
+                            else if (inPlace) { box = src; ElementTransformUtils.RotateElement(doc, src.Id, Line.CreateBound(pivot, pivot + XYZ.BasisZ), ang); }
                             else if (existing != null) box = existing;
                             else
                             {
@@ -144,11 +159,39 @@ namespace BarrGazetas.RevitMcp
                                 if (np != null && !np.IsReadOnly) np.Set(newName); else box.Name = newName;
                                 ElementTransformUtils.RotateElement(doc, box.Id, Line.CreateBound(pivot, pivot + XYZ.BasisZ), ang);
                             }
-                            boxName = box.Name; boxId = box.Id.Value;
+                            boxName = box?.Name ?? "none (crop regions turned)"; boxId = box?.Id.Value ?? 0;
 
                             var changed = new List<(ViewSheet sheet, Viewport vp, ViewPlan view, string was, string how)>();
                             foreach (var t in targets)
                             {
+                                if (cropOnly)
+                                {
+                                    if (BoxOf(t.view) != ElementId.InvalidElementId) { left.Add(new JsonObject { ["sheet"] = t.sheet.SheetNumber, ["view"] = t.view.Name, ["why"] = "has a scope box: not turned by its crop" }); continue; }
+                                    // 1.64.0: a plan's crop region is often not among its dependents: it is the OST_Viewers element carrying the view's own name.
+                                    var cr = t.view.GetDependentElements(new ElementCategoryFilter(BuiltInCategory.OST_Viewers)).FirstOrDefault();
+                                    if (cr == null) cr = CropElement(doc, t.view);
+                                    if (cr == null) { left.Add(new JsonObject { ["sheet"] = t.sheet.SheetNumber, ["view"] = t.view.Name, ["why"] = "its crop region was not found" }); continue; }
+                                    if (!t.view.CropBoxActive) t.view.CropBoxActive = true;
+                                    var cb1 = t.view.CropBox;
+                                    var keep = new[] { cb1.Min, cb1.Max, new XYZ(cb1.Min.X, cb1.Max.Y, cb1.Min.Z), new XYZ(cb1.Max.X, cb1.Min.Y, cb1.Min.Z) }.Select(q => cb1.Transform.OfPoint(q)).ToList();
+                                    if (Math.Abs(ang) > 1e-9) ElementTransformUtils.RotateElement(doc, cr, Line.CreateBound(pivot, pivot + XYZ.BasisZ), ang);
+                                    doc.Regenerate();
+                                    // 1.64.5: turning the crop element turns the view but keeps the crop's width/height in VIEW terms, so a long
+                                    // plan came out cut short: refit the crop round what it showed before (or round crop_mm, model mm).
+                                    var cm = Args.Numbers(a, "crop_mm");
+                                    if (cm.Count == 4)
+                                        keep = new List<XYZ> { new XYZ(cm[0] / Mm, cm[1] / Mm, 0), new XYZ(cm[2] / Mm, cm[3] / Mm, 0), new XYZ(cm[0] / Mm, cm[3] / Mm, 0), new XYZ(cm[2] / Mm, cm[1] / Mm, 0) };
+                                    // Setting CropBox on a turned plan is ignored: set the crop SHAPE, a rectangle square to the view, round the points.
+                                    XYZ rt = t.view.RightDirection, up = t.view.UpDirection;
+                                    double z = t.view.GenLevel?.Elevation ?? 0;
+                                    double r0 = keep.Min(q => q.DotProduct(rt)), r1 = keep.Max(q => q.DotProduct(rt)), u0 = keep.Min(q => q.DotProduct(up)), u1 = keep.Max(q => q.DotProduct(up));
+                                    XYZ P(double rr, double uu) { var q = rt * rr + up * uu; return new XYZ(q.X, q.Y, z); }
+                                    var loop = new CurveLoop();
+                                    loop.Append(Line.CreateBound(P(r0, u0), P(r1, u0))); loop.Append(Line.CreateBound(P(r1, u0), P(r1, u1)));
+                                    loop.Append(Line.CreateBound(P(r1, u1), P(r0, u1))); loop.Append(Line.CreateBound(P(r0, u1), P(r0, u0)));
+                                    t.view.GetCropRegionShapeManager().SetCropShape(loop);                                    changed.Add((t.sheet, t.vp, t.view, "none", "crop region turned and refitted"));
+                                    continue;
+                                }
                                 var cur = BoxOf(t.view);
                                 string was = cur == ElementId.InvalidElementId ? "none" : doc.GetElement(cur)?.Name;
                                 if (cur == box.Id) { changed.Add((t.sheet, t.vp, t.view, was, inPlace ? "scope box turned" : "already on it")); continue; }
@@ -376,7 +419,7 @@ namespace BarrGazetas.RevitMcp
                     {
                         dry_run = dry,
                         angle_deg = deg,
-                        scope_box = new { source = src.Name, turned = boxName, id = dry ? (long?)null : boxId, in_place = inPlace, reused_existing = existing != null },
+                        scope_box = new { source = src?.Name ?? "none", turned = boxName, id = dry ? (long?)null : boxId, in_place = inPlace, reused_existing = existing != null },
                         stack_point_on_sheet_mm = stack ? new[] { Math.Round(stackAt.X * Mm, 1), Math.Round(stackAt.Y * Mm, 1) } : null,
                         plans = rows, left_alone = left,
                         centred_shift_mm = centre == "vertical" || centre == "grids" ? Math.Round(centreShiftMm, 1) : (double?)null,
@@ -395,5 +438,23 @@ namespace BarrGazetas.RevitMcp
                 }
             };
         }
-    }
+        /// <summary>1.64.4: a plan's crop region element: the element seen in the view with its crop shown and not seen with it hidden
+        /// (the crop region is not a dependent of every view, and its name/category vary).</summary>
+        internal static ElementId CropElement(Document doc, View v)
+        {
+            if (!v.CropBoxActive) { v.CropBoxActive = true; doc.Regenerate(); }
+            HashSet<long> Seen() => new HashSet<long>(new FilteredElementCollector(doc, v.Id).WhereElementIsNotElementType().ToElementIds().Select(i => i.Value));
+            bool vis = v.CropBoxVisible;
+            HashSet<long> shown, hidden;
+            using (var st = new SubTransaction(doc))
+            {
+                st.Start(); v.CropBoxVisible = true; doc.Regenerate(); shown = Seen(); st.RollBack();
+            }
+            using (var st = new SubTransaction(doc))
+            {
+                st.Start(); v.CropBoxVisible = false; doc.Regenerate(); hidden = Seen(); st.RollBack();
+            }
+            var cand = shown.Where(i => !hidden.Contains(i)).Select(i => doc.GetElement(new ElementId(i))).Where(e => e != null && !(e is View)).ToList();
+            return (cand.FirstOrDefault(e => e.Name == v.Name) ?? cand.FirstOrDefault())?.Id;
+        }    }
 }
