@@ -86,8 +86,11 @@ namespace BarrGazetas.RevitMcp
         // ------------------------------------------------------------------ the family
 
         /// <summary>Type values a window type sets (mm, counts, yes/no as 0/1). Names are the family's parameters.</summary>
-        internal static readonly string[] LengthParams = { "Width", "Height", "Frame Width", "Bottom Rail", "Frame Depth", "Inset", "Glass Thickness", "Meeting Rail Height", "Meeting Rail Width", "Glazing Bar Width" };
-        internal static readonly string[] IntParams = { "Panes Across", "Panes High Bottom", "Panes High Top", "Meeting Rail" };
+        internal static readonly string[] LengthParams = { "Width", "Height", "Frame Width", "Bottom Rail", "Frame Depth", "Inset", "Glass Thickness", "Meeting Rail Height", "Meeting Rail Width", "Glazing Bar Width",
+                                                           "Cill Height", "Cill Projection", "Cill Extension" };
+        // 1.66.0: Cill (yes/no) puts a stone cill under the window: Cill Height below the sill, Cill Extension past each
+        // jamb, from Cill Projection out from the wall face back to the frame's back (window_look_dxf reads it off an elevation)
+        internal static readonly string[] IntParams = { "Panes Across", "Panes High Bottom", "Panes High Top", "Meeting Rail", "Cill" };
         private const int MaxBarsAcross = 5, MaxBarsUp = 2;
 
         internal class BuildReport
@@ -138,10 +141,12 @@ namespace BarrGazetas.RevitMcp
                     foreach (var n in LengthParams.Skip(2)) Add(n, SpecTypeId.Length, GroupTypeId.Construction);
                     foreach (var n in new[] { "Panes Across", "Panes High Bottom", "Panes High Top" }) Add(n, SpecTypeId.Int.Integer, GroupTypeId.Construction);
                     Add("Meeting Rail", SpecTypeId.Boolean.YesNo, GroupTypeId.Construction);
+                    Add("Cill", SpecTypeId.Boolean.YesNo, GroupTypeId.Construction);
                     Add("Frame Material", SpecTypeId.Reference.Material, GroupTypeId.Materials);
                     Add("Glass Material", SpecTypeId.Reference.Material, GroupTypeId.Materials);
+                    Add("Cill Material", SpecTypeId.Reference.Material, GroupTypeId.Materials);
                     // derived (formulas)
-                    foreach (var n in new[] { "Bottom Zone", "Top Zone Start", "Glass Front", "Glass Back" }) Add(n, SpecTypeId.Length, GroupTypeId.Constraints);
+                    foreach (var n in new[] { "Bottom Zone", "Top Zone Start", "Glass Front", "Glass Back", "Cill Start" }) Add(n, SpecTypeId.Length, GroupTypeId.Constraints);
                     for (int k = 1; k <= MaxBarsAcross; k++) { Add($"VB{k} L", SpecTypeId.Length, GroupTypeId.Constraints); Add($"VB{k} On", SpecTypeId.Boolean.YesNo, GroupTypeId.Graphics); }
                     for (int k = 1; k <= MaxBarsUp; k++)
                         foreach (var z in new[] { "HB", "HT" }) { Add($"{z}{k} B", SpecTypeId.Length, GroupTypeId.Constraints); Add($"{z}{k} On", SpecTypeId.Boolean.YesNo, GroupTypeId.Graphics); }
@@ -153,7 +158,10 @@ namespace BarrGazetas.RevitMcp
                     L("Width", 1200); L("Height", 2400); L("Frame Width", 60); L("Bottom Rail", 80); L("Frame Depth", 70); L("Inset", 100);
                     L("Glass Thickness", 8); L("Meeting Rail Height", 1150); L("Meeting Rail Width", 50); L("Glazing Bar Width", 25);
                     I("Panes Across", MaxBarsAcross + 1); I("Panes High Bottom", MaxBarsUp + 1); I("Panes High Top", MaxBarsUp + 1); I("Meeting Rail", 1);
+                    L("Cill Height", 60); L("Cill Projection", 40); L("Cill Extension", 40); I("Cill", 1);
                     stage = "formulas";
+                    // the cill's extrusion starts outside the frame face: back through the inset to the wall face, then out
+                    fm.SetFormula(P["Cill Start"], "-(Inset + Cill Projection)");
                     fm.SetFormula(P["Bottom Zone"], "if(Meeting Rail, Meeting Rail Height, Height - Frame Width)");
                     fm.SetFormula(P["Top Zone Start"], "Bottom Zone + Meeting Rail Width");
                     fm.SetFormula(P["Glass Front"], "Frame Depth / 2 - Glass Thickness / 2");
@@ -174,6 +182,7 @@ namespace BarrGazetas.RevitMcp
                     var frameMat = MaterialNamed(fdoc, "Window Frame", new Color(240, 240, 235), 0);
                     var glassMat = MaterialNamed(fdoc, "Glass", new Color(170, 200, 215), 60);
                     fm.Set(P["Frame Material"], frameMat); fm.Set(P["Glass Material"], glassMat);
+                    fm.Set(P["Cill Material"], MaterialNamed(fdoc, "Cill Stone", new Color(225, 220, 205), 0));
                     fdoc.Regenerate();
                     rep.Steps.Add("parameters and formulas");
 
@@ -220,6 +229,10 @@ namespace BarrGazetas.RevitMcp
                     var frameB = Horiz("Frame Bottom", zs + br); DimZ(sill.GetReference(), frameB.GetReference(), "Bottom Rail", xr + 1.5);
                     var railB = Horiz("Rail B", zs + V("Bottom Zone")); DimZ(sill.GetReference(), railB.GetReference(), "Bottom Zone", xr + 2.5);
                     var railT = Horiz("Rail T", zs + V("Top Zone Start")); DimZ(railB.GetReference(), railT.GetReference(), "Meeting Rail Width", xr + 3.5);
+                    stage = "cill planes";
+                    var cillL = Vert("Cill L", xl - V("Cill Extension")); DimX(cillL.GetReference(), left.GetReference(), "Cill Extension", zs - 9);
+                    var cillR = Vert("Cill R", xr + V("Cill Extension")); DimX(right.GetReference(), cillR.GetReference(), "Cill Extension", zs - 9);
+                    var cillB = Horiz("Cill Bottom", zs - V("Cill Height")); DimZ(cillB.GetReference(), sill.GetReference(), "Cill Height", xr + 4.5);
                     stage = "bar planes";
                     var vb = new List<(ReferencePlane l, ReferencePlane r)>();
                     for (int k = 1; k <= MaxBarsAcross; k++)
@@ -284,9 +297,11 @@ namespace BarrGazetas.RevitMcp
                     for (int k = 0; k < vb.Count; k++) frames.Add(Box($"bar across {k + 1}", vb[k].l, vb[k].r, sill, head, null, "Frame Depth", "Frame Material", $"VB{k + 1} On"));
                     foreach (var (key, b, tp) in hb) frames.Add(Box($"bar {key}", left, right, b, tp, null, "Frame Depth", "Frame Material", $"{key} On"));
                     var glass = Box("glass", left, right, sill, head, "Glass Front", "Glass Back", "Glass Material", null);
+                    var cillBox = Box("cill", cillL, cillR, cillB, sill, "Cill Start", "Frame Depth", "Cill Material", "Cill");
                     try
                     {
                         var subs = fdoc.OwnerFamily.FamilyCategory.SubCategories;
+                        if (subs.Contains("Sill/Head")) cillBox.Subcategory = subs.get_Item("Sill/Head");
                         if (subs.Contains("Glass")) glass.Subcategory = subs.get_Item("Glass");
                         if (subs.Contains("Frame/Mullion")) foreach (var f in frames) f.Subcategory = subs.get_Item("Frame/Mullion");
                     }
@@ -294,7 +309,7 @@ namespace BarrGazetas.RevitMcp
                     rep.Steps.Add($"{rep.Boxes} boxes, {rep.Locks} faces locked to planes");
 
                     // ---- the default type: a plain two-pane sash
-                    I("Panes Across", 1); I("Panes High Bottom", 1); I("Panes High Top", 1); I("Meeting Rail", 1);
+                    I("Panes Across", 1); I("Panes High Bottom", 1); I("Panes High Top", 1); I("Meeting Rail", 1); I("Cill", 0);
                     L("Width", 1000); L("Height", 1800); L("Meeting Rail Height", 850);
                     fdoc.Regenerate();
                     if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Revit would not keep the family");

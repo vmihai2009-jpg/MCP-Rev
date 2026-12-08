@@ -266,6 +266,123 @@ namespace BarrGazetas.RevitMcp
                     };
                 }
             };
+
+            // 1.66.0: the same for an elevation that has no window layer: a PDF turned DXF draws everything on one layer, so
+            // window_look's elevation index finds no jambs (1 James Street, 2026-12-08). Here the caller says which windows
+            // and how model points land on the sheet; the lines inside each window's outline are its frame rings and panes.
+            yield return new RevitTool
+            {
+                Name = "window_look_dxf",
+                Write = true,
+                Description = "window_look for an elevation drawing with no window layer (e.g. a PDF turned DXF, all on one layer): for each window " +
+                              "given, the lines inside its outline on the sheet are its frame rings and glass panes, and a cill is two or more horizontal " +
+                              "lines under it running 10-300 mm past both jambs. Each window becomes a type of \"BG Window\" (frame, panes, meeting rail, " +
+                              "glazing bars, Cill height and extension). How far a cill stands out cannot be read off an elevation: cill_projection_mm " +
+                              "(default 40) is used and reported as assumed. Windows drawn with more than max_panes panes (louvres, grilles) are left. " +
+                              "map: sheet_x = sheet_x0 + sign * scale * ((P - origin) . dir), sheet_y = z + sheet_y_offset, P the window's centre, model " +
+                              "mm from the internal origin. Size the windows to the drawing first (set_insert): their outline is where the lines are read. " +
+                              "dry_run (default true) lists the types. One undo step.",
+                InputSchema = Schema(
+                    ("path", S("string", "The elevation drawing (DXF/DWG)"), true),
+                    ("window_ids", Arr("integer", "Windows on that elevation"), true),
+                    ("map", S("object", "{sheet_x0, origin:[x,y], dir:[dx,dy], sign (1|-1), scale (default 1), sheet_y_offset}"), true),
+                    ("reveal_mm", S("number", "Frame set back from the wall's outside face (default 100)"), false),
+                    ("frame_depth_mm", S("number", "Frame depth (default 70)"), false),
+                    ("cill_projection_mm", S("number", "How far a cill stands out from the wall face (default 40; not on an elevation, so reported as assumed)"), false),
+                    ("max_panes", S("integer", "More panes than this is a louvre or grille, left as it is (default 12)"), false),
+                    ("dry_run", S("boolean", "Only list (default true)"), false)),
+                Run = (app, a) =>
+                {
+                    bool dry = Args.Bool(a, "dry_run") != false;
+                    var doc = dry ? Doc(app) : Writable(app);
+                    string path = Args.Str(a, "path") ?? throw new ArgumentException("path: the elevation drawing");
+                    var map = a["map"] as JsonObject ?? throw new ArgumentException("map: how model points land on the sheet");
+                    double Num(string k, double d) => map[k] is JsonNode n ? n.GetValue<double>() : d;
+                    double[] Pair(string k, double[] d) { var arr = (map[k] as JsonArray)?.Select(n => n.GetValue<double>()).ToArray(); return arr != null && arr.Length >= 2 ? arr : d; }
+                    double sx0 = Num("sheet_x0", 0), sign = Num("sign", 1) < 0 ? -1 : 1, scale = Num("scale", 1), yoff = Num("sheet_y_offset", 0);
+                    var org = Pair("origin", new[] { 0.0, 0.0 }); var dir = Pair("dir", new[] { 1.0, 0.0 });
+                    double dl = Math.Sqrt(dir[0] * dir[0] + dir[1] * dir[1]);
+                    if (dl < 1e-9) throw new ArgumentException("map.dir: a direction along the facade");
+                    dir = new[] { dir[0] / dl, dir[1] / dl };
+                    double reveal = Args.Dbl(a, "reveal_mm") ?? 100, depth = Args.Dbl(a, "frame_depth_mm") ?? 70, proj = Args.Dbl(a, "cill_projection_mm") ?? 40;
+                    int maxPanes = (int)(Args.Dbl(a, "max_panes") ?? 12);
+                    var lines = DwgFile.Read(path).Lines;
+                    var winCat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Windows).Id;
+
+                    var rows = new List<(FamilyInstance fi, Dictionary<string, double> v, string name)>();
+                    var skipped = new List<object>(); var listed = new List<object>();
+                    foreach (long id in Args.Numbers(a, "window_ids").Select(d => (long)d).Distinct())
+                    {
+                        if (!(doc.GetElement(new ElementId(id)) is FamilyInstance fi) || fi.Category?.Id != winCat) { skipped.Add(new { window = id, why = "not a window" }); continue; }
+                        if (!(fi.Location is LocationPoint lp)) { skipped.Add(new { window = id, why = "no insertion point" }); continue; }
+                        double w = WidthOf(fi);
+                        double sill = LenOf(fi, BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM) ?? 0, head = LenOf(fi, BuiltInParameter.INSTANCE_HEAD_HEIGHT_PARAM) ?? 0;
+                        double lz = doc.GetElement(fi.LevelId) is Level lv ? lv.ProjectElevation * Mm : 0;
+                        double cx = sx0 + sign * scale * ((lp.Point.X * Mm - org[0]) * dir[0] + (lp.Point.Y * Mm - org[1]) * dir[1]);
+                        var op = new ElevOpening { Left = cx - w * scale / 2, Right = cx + w * scale / 2, Bottom = lz + sill + yoff, Top = lz + head + yoff };
+                        var sheet = new[] { R(op.Left), R(op.Right), R(op.Bottom), R(op.Top) };
+                        // the lines in and round its outline, split at Ts (a mullion drawn as one line across the glass)
+                        var local = lines.Where(l => Math.Max(l.A.X, l.B.X) >= op.Left - 400 && Math.Min(l.A.X, l.B.X) <= op.Right + 400
+                                                     && Math.Max(l.A.Y, l.B.Y) >= op.Bottom - 300 && Math.Min(l.A.Y, l.B.Y) <= op.Top + 50).ToList();
+                        var near = WindowPattern.SplitAtTees(local);
+                        var pat = WindowPattern.Read(near, op, faces: true);
+                        if (!pat.FromDrawing) { skipped.Add(new { window = id, why = "no panes drawn inside its outline: size it to the drawing first", sheet }); continue; }
+                        if (pat.Panes.Count > maxPanes) { skipped.Add(new { window = id, why = $"{pat.Panes.Count} panes: a louvre or grille, left as it is", sheet }); continue; }
+                        if (fi.Mirrored) pat = pat.Mirrored();
+                        var v = pat.TypeValues(out bool simp);
+                        v["Inset"] = reveal; v["Frame Depth"] = depth;
+                        var cill = WindowPattern.ReadCill(local, op);   // whole lines: a cill split at the jambs no longer runs past both
+                        v["Cill"] = cill == null ? 0 : 1;
+                        if (cill != null) { v["Cill Height"] = cill.Value.Height; v["Cill Extension"] = Math.Max(0, cill.Value.Extension); v["Cill Projection"] = proj; }
+                        string name = WindowPattern.TypeName(v) + (cill == null ? "" : $" cill {cill.Value.Height:0}+{Math.Max(0, cill.Value.Extension):0}");
+                        rows.Add((fi, v, name));
+                        listed.Add(new { window = id, type = name, look = pat.Describe(), panes = pat.Panes.Count, simplified = simp, sheet,
+                                         cill = cill == null ? null : new { height = cill.Value.Height, extension = cill.Value.Extension, gapBelowSill = cill.Value.Gap, projectionAssumed = proj } });
+                    }
+
+                    var made = new List<object>(); var problems = new List<string>(); List<string> revit = null; int swapped = 0;
+                    if (!dry && rows.Count > 0)
+                    {
+                        string famPath = Path.Combine(ReportsFolder(doc), "window-families", WindowFamilyBuilder.FamilyName + ".rfa");
+                        Family Fam() => new FilteredElementCollector(doc).OfClass(typeof(Family)).Cast<Family>().FirstOrDefault(f => f.Name == WindowFamilyBuilder.FamilyName);
+                        var have = Fam();
+                        // a BG Window loaded before 1.66.0 has no cill: build it again and load it over the old one
+                        bool current = have != null && have.GetFamilySymbolIds().Select(i => doc.GetElement(i)).OfType<FamilySymbol>().Any(s => s.LookupParameter("Cill") != null);
+                        if (!current) WindowFamilyBuilder.Build(app, famPath);
+                        revit = BuildTools.Tx.Run(doc, "MCP: windows as BG Window types from an elevation drawing", () =>
+                        {
+                            var fam = Fam();
+                            if (!current && !doc.LoadFamily(famPath, new Overwrite(), out fam)) fam = Fam();
+                            if (fam == null) throw new InvalidOperationException("BG Window did not load from " + famPath);
+                            foreach (var g in rows.GroupBy(r => r.name))
+                                try
+                                {
+                                    var syms = fam.GetFamilySymbolIds().Select(i => doc.GetElement(i)).OfType<FamilySymbol>().ToList();
+                                    var sym = syms.FirstOrDefault(s => s.Name == g.Key) ?? (FamilySymbol)syms[0].Duplicate(g.Key);
+                                    foreach (var kv in g.First().v)
+                                    {
+                                        var prm = sym.LookupParameter(kv.Key);
+                                        if (prm == null || prm.IsReadOnly) continue;
+                                        if (prm.StorageType == StorageType.Integer) prm.Set((int)Math.Round(kv.Value)); else prm.Set(kv.Value / Mm);
+                                    }
+                                    if (!sym.IsActive) sym.Activate();
+                                    foreach (var x in g)
+                                        try { x.fi.Symbol = sym; swapped++; }
+                                        catch (Exception ex) { problems.Add($"{x.fi.Id.Value}: {McpServer.Unwrap(ex).Message}"); }
+                                    made.Add(new { type = g.Key, windows = g.Count() });
+                                }
+                                catch (Exception ex) { problems.Add($"{g.Key}: {McpServer.Unwrap(ex).Message}"); }
+                        });
+                    }
+                    return new
+                    {
+                        windows = rows.Count, types = rows.Select(r => r.name).Distinct().Count(), skipped = skipped.Take(40).ToList(), list = listed.Take(60).ToList(),
+                        swapped, made = made.Take(40).ToList(), problems = problems.Take(20).ToList(), revit,
+                        assumed = rows.Any(r => r.v["Cill"] > 0) ? $"cill projection {proj} mm (an elevation does not show it): check on a section or site" : null,
+                        next = dry ? "dry_run: false to make the types and swap the windows." : "Look at the elevation in Revit (view_image) beside the drawing.",
+                    };
+                }
+            };
         }
 
         private static string FamilyNameFor(WindowPattern p, string key)

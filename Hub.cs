@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -65,6 +65,7 @@ namespace BarrGazetas.RevitMcp
                     // write tools: what they add goes into the survey's phase (Existing), not the project's latest
                     // ...unless the call names a phase itself (a proposed-scheme model: "phase": "New Construction"), which then wins
                     bool ownPhase = args != null && args.ToJsonString().Contains("\"phase\"");
+                    if (t.Write) try { CallLog.ActiveDoc = (app as Autodesk.Revit.UI.UIApplication)?.ActiveUIDocument?.Document?.Title; } catch { }
                     // 1.66.0: undo_if_new_warnings on any write tool: the whole call is one undo step, undone if it leaves more new Revit warnings than that
                     var guard = t.Write ? WarningGuard.Start(app, t.Name, args) : null;
                     try

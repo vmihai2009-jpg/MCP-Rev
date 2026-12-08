@@ -79,6 +79,8 @@ Grouped by purpose. "S2R" = Survey to Revit's tool; everything else is the hub's
 | `send_code` | (1.66.0) A one-off C# script (method body); compiles, then Revit asks the user Yes/No before it runs; one undo step; `dry_run`. Scripts kept in `%AppData%\BarrGazetas\MCP\scripts`. Last resort. |
 | `survey_status` (S2R) | Survey to Revit's version, open project, what the last build made per floor, open review items. |
 | `job_status` | Result of a call handed back as a job. |
+| `replay_log` (1.67.0) | Crash backup: every model-changing call of the last 3 h (time, model, tool, full args, ids made), on disk in %LOCALAPPDATA%\BarrGazetas\MCP\replay whatever happens to Revit. After a crash, redo from it in order, mapping new ids from each result. |
+| `window_look_dxf` (1.67.0) | Window frames, glazing bars, cills and types read from an elevation DXF for listed windows (dry_run first). |
 | `get_model_info`, `list_levels`, `list_views`, `list_links`, `list_cad` | The model's levels, views, links and linked DWGs (with their layers and host view). |
 | `get_warnings`, `revit_model_check` (prompt) | Revit's warnings grouped; a quick health check. |
 | `save_model` | Ctrl+S. Never Save As. |

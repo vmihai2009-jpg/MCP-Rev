@@ -81,6 +81,9 @@ namespace BarrGazetas.RevitMcp
         public long Ms;
         public bool Ok;
         public int ArgChars, ResultChars;
+        /// <summary>Write calls only: the arguments and the start of the answer, for the crash replay log.</summary>
+        public bool Write;
+        public string Args, Result;
     }
 
     internal sealed class ServerOptions
@@ -323,6 +326,18 @@ namespace BarrGazetas.RevitMcp
                         ["required"] = new JsonArray("tool"),
                     },
                 },
+                new ToolInfo
+                {
+                    Name = "replay_log",
+                    Description = "Crash backup: every call that changed a model in the last 2-3 hours (time, model, tool, full arguments, what it made), kept on disk by the hub " +
+                                  "whatever happens to Revit. After a crash or a lost unsaved session, read it to redo the work in order (ids made in the lost session are new " +
+                                  "ids after a redo: map them from each entry's result). Changes nothing.",
+                    InputSchema = Obj(("since", "string", "Only entries at or after this local time, e.g. 2026-12-08T10:04 (default: all kept)", false),
+                                      ("tool", "string", "Only this tool", false), ("doc", "string", "Only models whose title contains this", false),
+                                      ("full", "boolean", "Whole arguments and results (default: the first 300 characters of each)", false),
+                                      ("limit", "integer", "Most entries, oldest first (default 200)", false), ("offset", "integer", "Skip this many", false)),
+                    Invoke = a => Task.FromResult(CallLog.ReplayQuery(a)),
+                },
             };
             var names = new HashSet<string>(list.Select(t => t.Name));
             foreach (var t in _tools())
@@ -355,10 +370,11 @@ namespace BarrGazetas.RevitMcp
             var tool = AllTools().FirstOrDefault(t => t.Name == name);
             if (tool == null) return Fail(ToolError.UnknownTool, "There is no tool called " + name + ". See tools/list.");
             var clock = Stopwatch.StartNew();
-            int argChars = args.ToJsonString().Length;
+            string argJson = args.ToJsonString(); int argChars = argJson.Length;
+            string wArgs = tool.Write ? argJson : null;
             if (tool.Write && _o.ReadOnly())
             {
-                Record(name, tool.Provider, clock, argChars, Task.FromException<string>(new InvalidOperationException("refused: read-only mode")), null);
+                Record(name, tool.Provider, clock, argChars, Task.FromException<string>(new InvalidOperationException("refused: read-only mode")), null, null);
                 return Fail(ToolError.ReadOnly, $"{name} changes the model, and this connection is in read-only mode. " +
                             "The user can allow changes in Revit: Barr Gazetas tab > MCP > Connect > untick \"Read only\".");
             }
@@ -373,7 +389,7 @@ namespace BarrGazetas.RevitMcp
                 Purge();
                 var job = new Job { Id = "job-" + Interlocked.Increment(ref _jobNumber), Tool = name, Provider = tool.Provider, Work = work, Clock = clock, ArgChars = argChars };
                 _jobs[job.Id] = job;
-                _ = work.ContinueWith(t => { job.Finished = DateTime.Now; Record(job.Tool, job.Provider, job.Clock, job.ArgChars, t, job.Id); }, TaskScheduler.Default);
+                _ = work.ContinueWith(t => { job.Finished = DateTime.Now; Record(job.Tool, job.Provider, job.Clock, job.ArgChars, t, job.Id, wArgs); }, TaskScheduler.Default);
                 return Text(new JsonObject
                 {
                     ["job"] = job.Id,
@@ -383,7 +399,7 @@ namespace BarrGazetas.RevitMcp
                                "if this never finishes, ask the user to close any open dialog or finish the command in Revit.",
                 }.ToJsonString(), false);
             }
-            Record(name, tool.Provider, clock, argChars, work, null);
+            Record(name, tool.Provider, clock, argChars, work, null, wArgs);
             return Outcome(work);
         }
 
@@ -419,7 +435,7 @@ namespace BarrGazetas.RevitMcp
             return Text(text, false);
         }
 
-        private void Record(string tool, string provider, Stopwatch clock, int argChars, Task<string> work, string job)
+        private void Record(string tool, string provider, Stopwatch clock, int argChars, Task<string> work, string job, string writeArgs)
         {
             try
             {
@@ -429,6 +445,8 @@ namespace BarrGazetas.RevitMcp
                     Tool = tool, Provider = provider, Ms = clock.ElapsedMilliseconds, Ok = ok, Job = job, ArgChars = argChars,
                     ResultChars = ok ? (work.Result?.Length ?? 0) : 0,
                     Error = ok ? null : (work.IsCanceled ? "cancelled" : Unwrap(work.Exception).Message),
+                    Write = writeArgs != null, Args = writeArgs,
+                    Result = writeArgs != null && ok ? work.Result : null,
                 });
             }
             catch { /* the log is never a reason to fail a call */ }

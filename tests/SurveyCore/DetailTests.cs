@@ -168,6 +168,22 @@ namespace SurveyCoreTests
             var m2 = w.Mirrored();
             T.Check(m2.Key == w.Key, "sash: symmetric, so mirrored is the same look");
 
+            // 1.66.0: a cill under a 1000 x 1500 window: two lines 10 and 80 below it, 50 past each side; a string course
+            // at -40 running on for metres is not part of it
+            var cillLines = new[] { L(-50, -10, 1050, -10), L(-50, -80, 1050, -80), L(-5000, -40, 5000, -40), L(0, 0, 1000, 0) };
+            var cill = WindowPattern.ReadCill(cillLines, new ElevOpening { Left = 0, Right = 1000, Bottom = 0, Top = 1500 });
+            T.Check(cill != null && T.Near(cill.Value.Height, 70, 1) && T.Near(cill.Value.Extension, 50, 1) && T.Near(cill.Value.Gap, 10, 1),
+                    $"cill: 70 high, 50 past each side, 10 below the opening ({cill})");
+            T.Check(WindowPattern.ReadCill(new[] { L(-50, -10, 1050, -10) }, new ElevOpening { Left = 0, Right = 1000, Bottom = 0, Top = 1500 }) == null,
+                    "cill: one line gives no height, so none");
+
+            // 1.66.0: a mullion drawn as one line from the glass's bottom edge to its top (a T at each end): two panes once split
+            var tee = Box(0, 0, 1000, 1200).Concat(Box(80, 80, 920, 1120)).Concat(new[] { L(500, 80, 500, 1120) }).ToList();
+            var opT = new ElevOpening { Left = 0, Right = 1000, Bottom = 0, Top = 1200 };
+            T.Check(WindowPattern.Read(tee, opT).Panes.Count == 1, "tee: unsplit, the ring is one pane (the old reading)");
+            var wT = WindowPattern.Read(WindowPattern.SplitAtTees(tee), opT, faces: true);
+            T.Check(wT.Panes.Count == 2 && wT.Describe() == "2 wide x 1 high", $"tee: split at the T, two panes ({wT.Panes.Count}, {wT.Describe()})");
+
             // a frame drawn round the panes on the same layer: the panes are the innermost loops
             var framed = Box(0, 0, 1000, 2000).Concat(Box(60, 60, 470, 1940)).Concat(Box(530, 60, 940, 1940)).ToList();
             var w2 = WindowPattern.Read(framed, new ElevOpening { Left = 0, Right = 1000, Bottom = 0, Top = 2000 });

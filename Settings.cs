@@ -105,6 +105,76 @@ namespace BarrGazetas.RevitMcp
                 }
                 catch { /* a log that cannot be written is not worth a failed call */ }
             }
+            if (r.Write) Replay(r);
+        }
+
+        // ---- crash replay log: every write call with its arguments, one file per hour, the last ReplayHours kept ----
+        public static string ReplayFolder => Path.Combine(Folder, "replay");
+        public const int ReplayHours = 3;
+        private const int ReplayResultChars = 6000;
+        /// <summary>The active model's title, set on Revit's thread before each write tool runs.</summary>
+        public static volatile string ActiveDoc;
+        private static readonly object ReplayGate = new object();
+
+        private static void Replay(CallRecord r)
+        {
+            try
+            {
+                lock (ReplayGate)
+                {
+                    Directory.CreateDirectory(ReplayFolder);
+                    var now = r.When;
+                    string file = Path.Combine(ReplayFolder, $"replay-{now:yyyyMMdd-HH}.jsonl");
+                    string res = r.Result == null ? null : (r.Result.Length > ReplayResultChars ? r.Result.Substring(0, ReplayResultChars) + "..." : r.Result);
+                    File.AppendAllText(file, JsonSerializer.Serialize(new
+                    {
+                        t = now.ToString("yyyy-MM-ddTHH:mm:ss"), doc = ActiveDoc, tool = r.Tool, provider = r.Provider, ok = r.Ok, ms = r.Ms, job = r.Job,
+                        error = r.Error, args = r.Args, result = res,
+                    }) + Environment.NewLine);
+                    foreach (var old in Directory.GetFiles(ReplayFolder, "replay-*.jsonl"))
+                        if (File.GetLastWriteTime(old) < now.AddHours(-ReplayHours)) File.Delete(old);
+                }
+            }
+            catch { /* never a reason to fail a call */ }
+        }
+
+        /// <summary>replay_log: the kept write calls, oldest first, filtered.</summary>
+        public static string ReplayQuery(System.Text.Json.Nodes.JsonObject a)
+        {
+            string since = (a?["since"] as System.Text.Json.Nodes.JsonValue)?.ToString();
+            string tool = (a?["tool"] as System.Text.Json.Nodes.JsonValue)?.ToString();
+            string doc = (a?["doc"] as System.Text.Json.Nodes.JsonValue)?.ToString();
+            bool full = (a?["full"] as System.Text.Json.Nodes.JsonValue)?.TryGetValue(out bool fb) == true && fb;
+            int limit = 200, offset = 0;
+            if ((a?["limit"] as System.Text.Json.Nodes.JsonValue)?.TryGetValue(out int l) == true) limit = Math.Max(1, l);
+            if ((a?["offset"] as System.Text.Json.Nodes.JsonValue)?.TryGetValue(out int o) == true) offset = Math.Max(0, o);
+            var rows = new List<System.Text.Json.Nodes.JsonNode>();
+            lock (ReplayGate)
+            {
+                if (Directory.Exists(ReplayFolder))
+                    foreach (var f in Directory.GetFiles(ReplayFolder, "replay-*.jsonl").OrderBy(x => x))
+                        foreach (var line in File.ReadLines(f))
+                        {
+                            System.Text.Json.Nodes.JsonObject e;
+                            try { e = System.Text.Json.Nodes.JsonNode.Parse(line) as System.Text.Json.Nodes.JsonObject; } catch { continue; }
+                            if (e == null) continue;
+                            string t = e["t"]?.ToString() ?? "";
+                            if (since != null && string.CompareOrdinal(t, since) < 0) continue;
+                            if (tool != null && e["tool"]?.ToString() != tool) continue;
+                            if (doc != null && (e["doc"]?.ToString() ?? "").IndexOf(doc, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                            if (!full)
+                                foreach (var k in new[] { "args", "result" })
+                                    if (e[k]?.ToString() is string s && s.Length > 300) e[k] = s.Substring(0, 300) + "...";
+                            rows.Add(e);
+                        }
+            }
+            var page = new System.Text.Json.Nodes.JsonArray();
+            foreach (var e in rows.Skip(offset).Take(limit)) page.Add(e.DeepClone());
+            return new System.Text.Json.Nodes.JsonObject
+            {
+                ["folder"] = ReplayFolder, ["keptHours"] = ReplayHours, ["total"] = rows.Count, ["offset"] = offset, ["entries"] = page,
+                ["next"] = rows.Count > offset + limit ? $"offset {offset + limit}" : null,
+            }.ToJsonString();
         }
 
         public List<CallRecord> Recent(int count)

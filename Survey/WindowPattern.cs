@@ -154,7 +154,7 @@ namespace BarrGazetas.RevitMcp.Survey
         /// (the innermost ones, when a frame is drawn round them on the same layer); the outline is the opening box,
         /// with an arched top where the top panes are arched. scale: model mm per sheet unit (mm).
         /// </summary>
-        public static WindowPattern Read(IEnumerable<DwgLine> windowLines, ElevOpening op, double scale = 1, double defaultFrameMm = 60)
+        public static WindowPattern Read(IEnumerable<DwgLine> windowLines, ElevOpening op, double scale = 1, double defaultFrameMm = 60, bool faces = false)
         {
             // the same box the model's opening is sized to (MatchFacade: reveal width where drawn, sill and head as drawn)
             double L = op.OpeningLeft, R = op.OpeningRight, B = op.Bottom, T = op.Top;
@@ -162,7 +162,9 @@ namespace BarrGazetas.RevitMcp.Survey
             var segs = windowLines.Where(l => Math.Min(l.A.X, l.B.X) >= L - pad && Math.Max(l.A.X, l.B.X) <= R + pad
                                               && Math.Min(l.A.Y, l.B.Y) >= B - pad && Math.Max(l.A.Y, l.B.Y) <= T + pad)
                                   .Select(l => new Seg(l.A, l.B, 0)).ToList();
-            var loops = LoopBuilder.Build(segs, 3).Loops
+            // faces (1.66.0): every closed region of the line work, T and X junctions included (a mullion drawn as one
+            // line across the glass); LoopBuilder only joins simple rings and drops a ring with a T on it
+            var loops = (faces ? Faces(segs, 3) : LoopBuilder.Build(segs, 3).Loops)
                 .Where(lp => Math.Abs(GeoMath.SignedArea(lp)) >= 0.01e6 / (scale * scale)).ToList();
             // innermost: no other loop inside it
             var panes = loops.Where(lp => !loops.Any(o => !ReferenceEquals(o, lp) && Inside(o, lp))).ToList();
@@ -203,6 +205,105 @@ namespace BarrGazetas.RevitMcp.Survey
             w.Outline.AddRange(Enumerable.Reverse(arch).Where(p => p.X < w.Width - 1 && p.X > 1));
             w.Outline.Add(new Pt(0, spring));
             return w;
+        }
+
+        /// <summary>
+        /// 1.66.0: the bounded faces of a line drawing (a planar graph: segments must meet at their ends, see SplitAtTees):
+        /// ends within tol merged, dangling lines dropped, then each face walked keeping it on the left (at every node the
+        /// sharpest left turn). Returns the anticlockwise rings, the unbounded outside of each piece left out.
+        /// </summary>
+        public static List<List<Pt>> Faces(IList<Seg> segs, double tol)
+        {
+            var nodes = new List<Pt>();
+            int Node(Pt p) { for (int i = 0; i < nodes.Count; i++) if (nodes[i].Dist2D(p) <= tol) return i; nodes.Add(p); return nodes.Count - 1; }
+            var adj = new Dictionary<int, HashSet<int>>();
+            void Link(int a, int b) { if (!adj.TryGetValue(a, out var s)) adj[a] = s = new HashSet<int>(); s.Add(b); }
+            foreach (var s in segs) { int a = Node(s.A), b = Node(s.B); if (a == b) continue; Link(a, b); Link(b, a); }
+            // dangling lines out, repeatedly
+            var q = new Queue<int>(adj.Where(kv => kv.Value.Count == 1).Select(kv => kv.Key));
+            while (q.Count > 0)
+            {
+                int n = q.Dequeue();
+                if (!adj.TryGetValue(n, out var nb) || nb.Count != 1) continue;
+                int o = nb.First(); nb.Clear(); adj[o].Remove(n);
+                if (adj[o].Count == 1) q.Enqueue(o);
+            }
+            var used = new HashSet<(int, int)>();
+            var result = new List<List<Pt>>();
+            foreach (var u in adj.Keys.ToList())
+                foreach (var v in adj[u].ToList())
+                {
+                    if (used.Contains((u, v))) continue;
+                    var ring = new List<Pt>(); int a = u, b = v, guard = 4 * segs.Count + 8;
+                    while (guard-- > 0 && used.Add((a, b)))
+                    {
+                        ring.Add(nodes[a]);
+                        double back = Math.Atan2(nodes[a].Y - nodes[b].Y, nodes[a].X - nodes[b].X);
+                        int c = adj[b].OrderBy(n =>
+                        {
+                            double ang = Math.Atan2(nodes[n].Y - nodes[b].Y, nodes[n].X - nodes[b].X), d = back - ang;
+                            while (d <= 1e-9) d += 2 * Math.PI;
+                            while (d > 2 * Math.PI) d -= 2 * Math.PI;
+                            return d;
+                        }).First();
+                        a = b; b = c;
+                    }
+                    if (ring.Count >= 3 && GeoMath.SignedArea(ring) > 0) result.Add(ring);
+                }
+            return result;
+        }
+
+        /// <summary>
+        /// 1.66.0: lines split where another line's end lands on them (a T: a mullion drawn as one line from the glass's
+        /// bottom edge to its top). Loops are only found between line ends, so without this a ring with a mullion across it
+        /// is one pane, not two (a PDF turned DXF draws them so).
+        /// </summary>
+        public static List<DwgLine> SplitAtTees(IEnumerable<DwgLine> lines, double tol = 2)
+        {
+            var src = lines.ToList();
+            var ends = src.SelectMany(l => new[] { l.A, l.B }).ToList();
+            var outList = new List<DwgLine>();
+            foreach (var l in src)
+            {
+                double dx = l.B.X - l.A.X, dy = l.B.Y - l.A.Y, len = Math.Sqrt(dx * dx + dy * dy);
+                if (len < 2 * tol) { outList.Add(l); continue; }
+                var cuts = new List<double>();
+                foreach (var p in ends)
+                {
+                    double t = ((p.X - l.A.X) * dx + (p.Y - l.A.Y) * dy) / (len * len);
+                    if (t * len <= tol || (1 - t) * len <= tol) continue;
+                    double off = Math.Abs((p.X - l.A.X) * dy - (p.Y - l.A.Y) * dx) / len;
+                    if (off <= tol) cuts.Add(t);
+                }
+                if (cuts.Count == 0) { outList.Add(l); continue; }
+                var ts = new List<double> { 0 }; ts.AddRange(cuts.Distinct().OrderBy(t => t)); ts.Add(1);
+                for (int i = 0; i + 1 < ts.Count; i++)
+                {
+                    if ((ts[i + 1] - ts[i]) * len < tol) continue;
+                    outList.Add(new DwgLine { A = new Pt(l.A.X + dx * ts[i], l.A.Y + dy * ts[i]), B = new Pt(l.A.X + dx * ts[i + 1], l.A.Y + dy * ts[i + 1]), Layer = l.Layer });
+                }
+            }
+            return outList;
+        }
+
+        /// <summary>
+        /// 1.66.0: the cill (stone sill) an elevation draws under a window: horizontal lines from the opening's bottom down to
+        /// maxDrop below it that run past both sides by minOverhang..maxOverhang (a string course runs on further and is not
+        /// one). Height: top line to bottom line; Extension: how far it runs past each side (mean); Gap: opening bottom to
+        /// the cill's top. Null when fewer than two such lines at different heights (a single line gives no height).
+        /// </summary>
+        public static (double Height, double Extension, double Gap)? ReadCill(IEnumerable<DwgLine> lines, ElevOpening op, double maxDrop = 200, double minOverhang = 10, double maxOverhang = 300)
+        {
+            double L = op.OpeningLeft, R = op.OpeningRight, B = op.Bottom;
+            var under = lines.Where(l => Math.Abs(l.A.Y - l.B.Y) < 2)
+                .Select(l => (y: (l.A.Y + l.B.Y) / 2, x0: Math.Min(l.A.X, l.B.X), x1: Math.Max(l.A.X, l.B.X)))
+                .Where(s => s.y <= B + 5 && s.y >= B - maxDrop && s.x0 <= L - minOverhang && s.x1 >= R + minOverhang
+                            && L - s.x0 <= maxOverhang && s.x1 - R <= maxOverhang).ToList();
+            if (under.Count < 2) return null;
+            double top = under.Max(s => s.y), bot = under.Min(s => s.y);
+            if (top - bot < 15) return null;
+            double ext = under.Average(s => ((L - s.x0) + (s.x1 - R)) / 2);
+            return (Math.Round(top - bot), Math.Round(ext), Math.Round(B - top));
         }
 
         public static List<Pt> Rect(double x0, double y0, double x1, double y1) =>
