@@ -1,6 +1,6 @@
 # Claude skills for this project
 
-Six workflow skills, so a Claude session loads only the guide its task needs instead of reading COORDINATION.md
+Six Revit workflow skills, so a Claude session loads only the guide its task needs instead of reading COORDINATION.md
 (saves tokens). Each one carries Mihai's standing rules, the targets, the order of work and the key past mistakes,
 and points to the repo docs for detail. This folder is the master copy.
 
@@ -8,10 +8,10 @@ and points to the repo docs for detail. This folder is the master copy.
 |---|---|
 | `revit-new-survey-model` | Starting a model from survey DWGs (or PDFs) with Survey to Revit |
 | `revit-interior-model` | Finishing walls, doors, levels, ceilings, stairs, rooms, unsurveyed floors, sheets after the build |
-| `revit-facade-1to1` | Facade detail work, corrections and facade checks |
+| `revit-facade-1to1` | A whole facade: keying, plain vs classical, build order, checks, corrections |
 | `revit-survey-scoring` | Scoring against the DWGs and reading the score |
 | `revit-model-audit` | Auditing a model, or the plugins' progress |
-| `bgert-epd-spec-sheet` | An EPD PDF into the Barr Gazetas BGERT material spec sheet |
+| `revit-classical-details` | Only the detail pieces of a keyed facade: cornices, bands, window surrounds, window families |
 
 Files: `<name>/SKILL.md` (the skill), `manifest.json` (name, description and sha256 of each SKILL.md),
 `dist/<name>.skill` (ready-to-upload package), `build.py` (rebuilds manifest + dist), `install-skills.ps1`

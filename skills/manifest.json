@@ -1,18 +1,18 @@
 {
   "skills": [
     {
-      "name": "bgert-epd-spec-sheet",
-      "description": "Turn a manufacturer's EPD (Environmental Product Declaration, EN 15804) PDF into the Barr Gazetas BGERT material spec sheet the BGERT Revit Material Editor imports. Use it whenever an EPD is attached or someone wants embodied carbon, GWP or A1-A3 figures as a BGERT material.",
-      "skill_md": "skills/bgert-epd-spec-sheet/SKILL.md",
-      "package": "skills/dist/bgert-epd-spec-sheet.skill",
-      "sha256": "c6485f14092d6ac80ae4cf46947ad94fba6ed827afcdf6c25914f09fa794affe"
+      "name": "revit-classical-details",
+      "description": "Use when the ask is one kind of classical detail on a facade that is already keyed: build or correct cornices, string courses, bands, window surrounds (architraves, sills, hoods, pediments, keystones), consoles or window families, or fix their depth. For a whole facade (keying, plain vs classical, build order, checks) use revit-facade-1to1 instead.",
+      "skill_md": "skills/revit-classical-details/SKILL.md",
+      "package": "skills/dist/revit-classical-details.skill",
+      "sha256": "60cb406845f3b71840577e3fd94310490cb1f202962b09b287838631c1feecde"
     },
     {
       "name": "revit-facade-1to1",
-      "description": "Use for any facade work in Revit through the MCP hub: cornices, string courses, bands, window surrounds and architraves, pediments, consoles, pilasters and columns, relief, rustication, mansards, curved fronts, window families from the elevations, or correcting and re-checking a modelled facade. Use it even when the ask only says the front, the elevation or make it match the drawing.",
+      "description": "Use for any facade work in Revit through the MCP hub: cornices, string courses, bands, window surrounds and architraves, pediments, consoles, pilasters and columns, relief, rustication, mansards, curved fronts, window families from the elevations, or correcting and re-checking a modelled facade. Use it even when the ask only says the front, the elevation or make it match the drawing. For one kind of detail on an already-keyed facade, revit-classical-details is narrower.",
       "skill_md": "skills/revit-facade-1to1/SKILL.md",
       "package": "skills/dist/revit-facade-1to1.skill",
-      "sha256": "564a35ee1845a1ce5faa6f9ef5d136e3dfaf87e663609c48dd3c6c8f34423a23"
+      "sha256": "00d1cb9eec02c402e04062a3ccf34c8cdc0a04b8eb0814045a3b13cbdd50b57a"
     },
     {
       "name": "revit-interior-model",

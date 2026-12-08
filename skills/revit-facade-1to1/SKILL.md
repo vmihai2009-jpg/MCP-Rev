@@ -1,9 +1,11 @@
 ---
 name: revit-facade-1to1
-description: "Use for any facade work in Revit through the MCP hub: cornices, string courses, bands, window surrounds and architraves, pediments, consoles, pilasters and columns, relief, rustication, mansards, curved fronts, window families from the elevations, or correcting and re-checking a modelled facade. Use it even when the ask only says the front, the elevation or make it match the drawing."
+description: "Use for any facade work in Revit through the MCP hub: cornices, string courses, bands, window surrounds and architraves, pediments, consoles, pilasters and columns, relief, rustication, mansards, curved fronts, window families from the elevations, or correcting and re-checking a modelled facade. Use it even when the ask only says the front, the elevation or make it match the drawing. For one kind of detail on an already-keyed facade, revit-classical-details is narrower."
 ---
 
 # Facade 1:1 from the survey DWGs
+
+The whole-facade method. When the task is only one kind of detail (cornices, surrounds, window families) on a facade already keyed, the `revit-classical-details` skill has the detail steps.
 
 Targets: **90% face-on** (`facade_correspondence` coverage) and **95% depth** (`facade_depth_check` depthPct) per facade.
 
