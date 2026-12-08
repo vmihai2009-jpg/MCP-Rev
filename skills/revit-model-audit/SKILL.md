@@ -1,6 +1,6 @@
 ---
 name: revit-model-audit
-description: Use when auditing a Revit survey model's health and editability, or auditing the MCP-Rev / Survey to Revit plugins to find why scores are not improving and what to fix next.
+description: "Use when auditing a Revit survey model (warnings, clashes, editability, curves in pieces, too many types) or the MCP-Rev / Survey to Revit plugins: why scores aren't improving, whether lessons reached the build code, whether the standing rules hold, what to fix next. Use it for review the repos, what's wrong with the plugin or why no progress, even without the word audit."
 ---
 
 # Audit: the model, or the plugins
@@ -32,7 +32,10 @@ An audit is read-only. It ends with a short ranked list (impact, effort, where) 
 2. What changed since: hub vs S2R commits. Ask: does it change the FIRST build, or only checks/post-fixes?
 3. Lessons vs code: every rule in `docs/BUILD-LESSONS.md`, `docs/FACADE-LESSONS.md`, S2R `docs/LESSONS.md` - is it in the build code, or only written down?
 4. Check the standing rules in new code (hardcoded names, chords, DirectShapes, writes outside PhaseKeeper).
-5. Write the report to the project files `audit/YYYY-MM-DD-*.md`; rank by score impact.
+5. Do corrections count? A hand edit or a recorded decision must survive a re-run and be read by the builders (`facade_decision`, `survey-decisions.json`); check the code path, not the docs.
+6. Crash safety: long write loops, many-wall unjoins, `checkpoint` saving on a model that must not be saved.
+7. Write the report (project files `audit/YYYY-MM-DD-*.md`, or a doc if asked); rank by score impact; each item: what, evidence (file:line or run), impact, effort, fix. Recommend the first one or two.
+8. Where the session has project memory, save the ranked list and the person's pick there so the next session doesn't redo the audit.
 
 ## Key past findings
 - Scores didn't move because new hub work was checks, while the S2R build was unchanged (e.g. 200 mm single-line rule written down, code still 100 mm centred).

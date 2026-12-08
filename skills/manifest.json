@@ -1,0 +1,46 @@
+{
+  "skills": [
+    {
+      "name": "revit-classical-details",
+      "description": "Use when the ask is one kind of classical detail on a facade that is already keyed: build or correct cornices, string courses, bands, window surrounds (architraves, sills, hoods, pediments, keystones), consoles or window families, or fix their depth. For a whole facade (keying, plain vs classical, build order, checks) use revit-facade-1to1 instead.",
+      "skill_md": "skills/revit-classical-details/SKILL.md",
+      "package": "skills/dist/revit-classical-details.skill",
+      "sha256": "60cb406845f3b71840577e3fd94310490cb1f202962b09b287838631c1feecde"
+    },
+    {
+      "name": "revit-facade-1to1",
+      "description": "Use for any facade work in Revit through the MCP hub: cornices, string courses, bands, window surrounds and architraves, pediments, consoles, pilasters and columns, relief, rustication, mansards, curved fronts, window families from the elevations, or correcting and re-checking a modelled facade. Use it even when the ask only says the front, the elevation or make it match the drawing. For one kind of detail on an already-keyed facade, revit-classical-details is narrower.",
+      "skill_md": "skills/revit-facade-1to1/SKILL.md",
+      "package": "skills/dist/revit-facade-1to1.skill",
+      "sha256": "00d1cb9eec02c402e04062a3ccf34c8cdc0a04b8eb0814045a3b13cbdd50b57a"
+    },
+    {
+      "name": "revit-interior-model",
+      "description": "Use when finishing or correcting a Revit survey model after the Survey to Revit build: walls off the DWG faces, single-line walls, windows and doors, door swings, floor levels and steps, ceilings, stairs that don't reach the floor above, cores, rooms, floors with no survey, sheets. Use it whenever the ask is to fix a floor or get it to 95%, even without the word interior. Facade detail has its own skill.",
+      "skill_md": "skills/revit-interior-model/SKILL.md",
+      "package": "skills/dist/revit-interior-model.skill",
+      "sha256": "6881de32fb90b872d7ad763e5d04e15bdd7506fefc33c98b642502bfebd8ab9e"
+    },
+    {
+      "name": "revit-model-audit",
+      "description": "Use when auditing a Revit survey model (warnings, clashes, editability, curves in pieces, too many types) or the MCP-Rev / Survey to Revit plugins: why scores aren't improving, whether lessons reached the build code, whether the standing rules hold, what to fix next. Use it for review the repos, what's wrong with the plugin or why no progress, even without the word audit.",
+      "skill_md": "skills/revit-model-audit/SKILL.md",
+      "package": "skills/dist/revit-model-audit.skill",
+      "sha256": "091dea71197fff63fbc46b9045c6a9ecd87bbcb651b193411c0c66663864eb0d"
+    },
+    {
+      "name": "revit-new-survey-model",
+      "description": "Use when starting a new Revit model of an existing building from survey drawings (DWG, or vector PDF turned into DWG) with Survey to Revit (S2R) and the MCP hub: reading the drawings, layer rules, building, survey coordinates, keying elevations and sections, first score. Use it for a new survey job, build the model from these drawings, or rebuild a floor, even if S2R isn't named.",
+      "skill_md": "skills/revit-new-survey-model/SKILL.md",
+      "package": "skills/dist/revit-new-survey-model.skill",
+      "sha256": "c105e60d280e2b0865aa423e616452ed10822b1a0497374b7e55ef7e061f0ebd"
+    },
+    {
+      "name": "revit-survey-scoring",
+      "description": "Use when measuring a Revit model against its survey DWGs: scoring walls, openings, levels, sections, stairs, ceilings or facades, reading a score and its causes, deciding what to fix first, or comparing runs over time. Use it for how close is it, re-score, is this floor 1:1, did that fix help, even if score isn't said.",
+      "skill_md": "skills/revit-survey-scoring/SKILL.md",
+      "package": "skills/dist/revit-survey-scoring.skill",
+      "sha256": "f1a76aa919ef910ef850956fcc847ecd821d06751b7d6fbc69a9c0dbf6c078e6"
+    }
+  ]
+}

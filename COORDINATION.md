@@ -13,7 +13,7 @@ What is being built next, and why, is in `PLAN.md` at the root of MCP-Rev (the r
 
 # Start here (org side): how we work together, and the current asks
 
-**Claude skills (2026-12-08):** `skills/` holds five workflow skills (new model, interior, facade, scoring, audit) that load only when the task matches. To add them to your Claude account, follow `skills/README.md`. Update a skill in the same commit as any workflow change.
+**Claude skills (updated 2026-12-08):** `skills/` holds six skills (new model, interior, facade, classical details, scoring, audit) that load only when the task matches. **At the start of a session, compare `skills/manifest.json` with your installed skills and offer any missing or changed one to the person (`propose_skills`, or `skills/install-skills.ps1` in Claude Code); the routine is in `skills/README.md`.** Update a skill in the same commit as any workflow change and run `python skills/build.py`.
 
 **How to work efficiently between the two sides.** The projects side can't open Revit or read the survey DWGs (they are only on your machine). You can. So:
 
