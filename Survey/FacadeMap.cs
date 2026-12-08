@@ -25,6 +25,8 @@ namespace BarrGazetas.RevitMcp.Survey
         /// <summary>For bands: where along the facade it runs (mm).</summary>
         public List<(double u0, double u1)> Runs;
         public string Build, Depth, Note;
+        /// <summary>1.70.0: an architrave's step lines, mm out from the opening's edge, inner first.</summary>
+        public List<double> Offsets;
     }
 
     public class FacadeWindowBox
@@ -232,6 +234,7 @@ namespace BarrGazetas.RevitMcp.Survey
                 {
                     Id = id("S"), Kind = moulded ? "architrave (moulded)" : "architrave (flat)", Window = w.Index,
                     U0 = w.U0 - arch, U1 = w.U1 + arch, Z0 = w.Z0, Z1 = w.Z1 + arch, Lines = used.Count + head.Count,
+                    Offsets = faces.OrderBy(x => x).ToList(),
                     Size = { ["width"] = arch, ["steps"] = faces.Count, ["openingWidth"] = Math.Round(w.W), ["openingHeight"] = Math.Round(w.H) },
                     Note = "Line offsets from the opening: " + string.Join(", ", faces.Select(x => x.ToString("0"))) + " mm",
                     Build = moulded

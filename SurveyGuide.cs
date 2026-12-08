@@ -177,8 +177,10 @@ D. HOW EACH DETAIL IS BUILT (editable: what an architect would draw)
      along the facade is several sweeps, each with its own profile.
    Pilasters and columns: facade_columns, only for real shafts (tall, often fluted, confirmed by a photo); capital
      and base from the elevation's line heights.
-   Window surrounds (architrave, sill with horns, hood, pediment, keystone): one family per window design placed
-     at every window of it; the architrave a stepped profile swept round the opening, an arched head one arc.
+   Window surrounds (architrave, sill with horns, hood, pediment, keystone): surround_family (1.70.0), one family per
+     window design placed at every window of it; give the depths you know (architrave_mm per step, sill_mm, hood_mm...),
+     the rest are listed as GUESSED. Cornices and bands: facade_profile traces the section's own lines and arcs
+     (method outline, default since 1.70.0) and snaps their top and bottom to the elevation's lines.
    Repeated pieces (consoles, modillions, balusters, quoin blocks): facade_types, one family placed many times;
      side profile from a section or return elevation when one shows it.
    Rustication: facade_rustication (reveals). Mansard: mansard_roof; dormers sit on the slope, not the facade plane.
