@@ -1389,3 +1389,10 @@ Found on a second survey (26-28 Mount Row, On Centre Surveys, layers WINDOWS / B
 - Why: on the Barrett St proposed elevation (AL(05)0508), a modern repeating grid, the jamb fit locked one bay + 440 mm off and the height fit read a level text ~100 mm above its triangle. Pinned both on the F1 entry; the map ignored the pins until this fix.
 - F1 result (`facade_correspondence depth_mm [700, 1500]`): coverage 0.082 -> 0.531, precision 0.15 -> 0.61. Built: 9 grid fins (one plan_family "BG Barrett Fin 01 414x192", outline from the 2F plan) and 40 spandrel panels (depth GUESSED 20 mm proud, flagged in Comments). Model not saved (live project).
 - Open: `elevation_index` matched James St to F5 (should be F6) and Oxford St to F3 (should be F13); not fixed yet. On a modern grid `facade_detail_map` calls fins pilasters and misses some: use the plan and `plan_family`.
+
+### 2026-12-08 (org side): hub 1.71.0-1.71.2, plan_family one_family, 1 James St 6F terrace M&E
+
+- Changed: `SurveyFacadeReliefTools.cs` (`plan_family` takes `one_family` + `comments`: a level's items become one Generic Model family, one extrusion per outline, own base/top, arcs kept; new helper `PlanGroup`), `DetailFamilyBuilder.cs` (`BuildPlanGroup`; an arc must pass within 3 mm of every vertex and edge midpoint it replaces), `BGMCP.csproj` 1.71.2, `docs/FACADE-LESSONS.md` 36-37.
+- Why: the 6F terrace M&E (1568-6 PLINTH, BMU TRACKS, AIRCON, PLANT, SERVICES) was 78 outlines, so 78 families. Now 6 families. Generic, not tied to this building.
+- Result: 6 families, 78 extrusions; extents match the DWG to the mm; heights from LEVELS_ROOF spots where there is one, else UNVERIFIED in Comments. Model not saved (live project).
+- Open: `set_parameters` / `type_duplicate` pick the first parameter named "Height" on a railing type (read-only), so the top-rail height cannot be set; needs a by-BuiltInParameter lookup. No tool creates worksets.

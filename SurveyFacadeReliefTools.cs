@@ -15,6 +15,53 @@ namespace BarrGazetas.RevitMcp
         private static readonly string[] ReliefSkip = { "Zz_*", "*Text*", "*Level*", "*Window*", "*Door*", "*Roof*", "*Chimney*", "*Skylight*", "*Sect*",
                                                         "Defpoints", "*Light*", "*Security*", "*Service*", "*StreetFurn*", "*Sign*", "*HVAC*", "*Access*", "*Frame*", "*Border*" };
 
+        // 1.71.0: plan_family one_family: a level's items as one family of extrusions, placed at their joint centre.
+        private static object PlanGroup(Autodesk.Revit.UI.UIApplication app, Document doc, JsonObject a, string name, string folder)
+        {
+            var problems = new List<string>();
+            var byLevel = new Dictionary<string, List<(List<Pt> ring, double z0, double z1)>>();
+            foreach (var it in (a["items"] as JsonArray)?.OfType<JsonObject>() ?? Enumerable.Empty<JsonObject>())
+            {
+                var ring = (it["outline"] as JsonArray)?.OfType<JsonArray>().Select(p => new Pt((double)p[0], (double)p[1])).ToList();
+                if (ring == null || ring.Count < 3) { problems.Add("an item has no outline"); continue; }
+                string lv = (string)it["level"] ?? "";
+                double z0 = it["base_mm"] is JsonNode b ? (double)b : 0, z1 = it["top_mm"] is JsonNode tp ? (double)tp : 3000;
+                if (!byLevel.TryGetValue(lv, out var list)) byLevel[lv] = list = new List<(List<Pt>, double, double)>();
+                list.Add((ring, z0, z1));
+            }
+            var ids = new List<long>(); int parts = 0;
+            var places = new List<(string fam, string path, XYZ at, Level level)>();
+            foreach (var kv in byLevel)
+            {
+                var level = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().FirstOrDefault(l => l.Name == kv.Key);
+                if (level == null) { problems.Add($"no level '{kv.Key}'"); continue; }
+                var all = kv.Value.SelectMany(p => p.ring).ToList();
+                double cx = Math.Round((all.Min(q => q.X) + all.Max(q => q.X)) / 2), cy = Math.Round((all.Min(q => q.Y) + all.Max(q => q.Y)) / 2);
+                string fam = byLevel.Count > 1 ? $"{name} {kv.Key}" : name;
+                string path = Path.Combine(folder, fam + ".rfa");
+                try
+                {
+                    parts += DetailFamilyBuilder.BuildPlanGroup(app, kv.Value.Select(p => ((IList<Pt>)p.ring.Select(q => new Pt(q.X - cx, q.Y - cy)).ToList(), p.z0, p.z1)).ToList(), path, problems);
+                    places.Add((fam, path, new XYZ(cx / 304.8, cy / 304.8, 0), level));
+                }
+                catch (Exception ex) { problems.Add($"{fam}: {McpServer.Unwrap(ex).Message}"); }
+            }
+            string comments = Args.Str(a, "comments");
+            var revit = BuildTools.Tx.Run(doc, "MCP: plan family group", () =>
+            {
+                foreach (var p in places)
+                {
+                    if (!doc.LoadFamily(p.path, new Overwrite(), out Family f)) f = new FilteredElementCollector(doc).OfClass(typeof(Family)).Cast<Family>().First(x => x.Name == p.fam);
+                    var sym = f.GetFamilySymbolIds().Select(id => doc.GetElement(id)).OfType<FamilySymbol>().First();
+                    if (!sym.IsActive) sym.Activate();
+                    var fi = doc.Create.NewFamilyInstance(p.at, sym, p.level, Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+                    fi.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(comments ?? $"MCP|plan_family|{p.fam}");
+                    ids.Add(fi.Id.Value);
+                }
+            });
+            return new { placed = ids.Count, families = places.Count, extrusions = parts, ids, problems = problems.Count > 0 ? problems : null, revit, undo = "One undo step in Revit." };
+        }
+
         public static IEnumerable<RevitTool> FacadeReliefTools()
         {
             // 1.65.4: 1 James St 6F piers. Mihai: "check the details on the facade to match, model those details". The plan draws
@@ -26,15 +73,20 @@ namespace BarrGazetas.RevitMcp
                 Write = true,
                 Description = "Editable vertical pieces from plan outlines (piers, nibs, fins, pilasters, column casings the survey plan draws): each outline (model mm) becomes " +
                               "a Generic Model family, its outline extruded from base_mm to top_mm above the level (Shaft Base / Shaft Height parameters, Material), " +
-                              "placed at the outline's centre; identical outlines share one family. name prefixes the family names. One undo step.",
+                              "placed at the outline's centre; identical outlines share one family. name prefixes the family names. " +
+                              "one_family: true puts all the items of a level in ONE family named name (one extrusion each, own heights, arcs kept) - " +
+                              "use it for a group of many pieces (terrace plant, plinths, ducts). One undo step.",
                 InputSchema = Schema(
                     ("items", S("array", "[{outline: [[x,y],...] model mm, level, base_mm?, top_mm (above the level), comments?}]"), true),
-                    ("name", S("string", "Family name prefix (default 'BG Plan Piece')"), false)),
+                    ("name", S("string", "Family name prefix (default 'BG Plan Piece'); with one_family the family's name"), false),
+                    ("one_family", S("boolean", "All items (per level) as extrusions of one family (default false)"), false),
+                    ("comments", S("string", "With one_family: the instance's Comments"), false)),
                 Run = (app, a) =>
                 {
                     var doc = Writable(app);
                     string prefix = Args.Str(a, "name") ?? "BG Plan Piece";
                     string folder = Path.Combine(ReportsFolder(doc), "detail-families");
+                    if (Args.Bool(a, "one_family") == true) return PlanGroup(app, doc, a, prefix, folder);
                     var built = new Dictionary<string, string>();
                     var toPlace = new List<(string fam, string path, XYZ at, Level level, string comments)>();
                     var problems = new List<string>();

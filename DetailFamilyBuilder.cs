@@ -78,6 +78,78 @@ namespace BarrGazetas.RevitMcp
         }
 
         /// <summary>
+        /// 1.71.0: one Generic Model family holding many plan extrusions (a terrace's plinths, ducts or units as one family,
+        /// not one family each). Each outline (mm from the family origin) is extruded from its own z0 to z1 above the level;
+        /// runs of short edges on one circle become true arcs. Returns how many extrusions Revit kept. Saved to path.
+        /// Mihai (6F terrace, 78 families): "78 is quite a lot ... seems excessive".
+        /// </summary>
+        internal static int BuildPlanGroup(UIApplication app, IList<(IList<Pt> ring, double z0, double z1)> parts, string path, List<string> problems)
+        {
+            var fdoc = app.Application.NewFamilyDocument(ProfileFamilyBuilder.Template(app, "Metric Generic Model.rft"));
+            int kept = 0;
+            try
+            {
+                using (var t = new Transaction(fdoc, "plan group"))
+                {
+                    t.Start();
+                    var fm = fdoc.FamilyManager;
+                    if (fm.CurrentType == null) fm.NewType("Default");
+                    var mat = fm.get_Parameter("Material") ?? fm.AddParameter("Material", GroupTypeId.Materials, SpecTypeId.Reference.Material, false);
+                    fm.Set(mat, WindowFamilyBuilder.MaterialNamed(fdoc, "Stone", new Color(225, 220, 205), 0));
+                    var sp = SketchPlane.Create(fdoc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
+                    XYZ P(Pt q) => new XYZ(q.X / Mm, q.Y / Mm, 0);
+                    for (int n = 0; n < parts.Count; n++)
+                    {
+                        var (ring, z0, z1) = parts[n];
+                        var pts = new List<Pt>();
+                        foreach (var q in ring) if (pts.Count == 0 || q.Dist2D(pts[^1]) >= 1.5) pts.Add(q);
+                        while (pts.Count > 3 && pts[^1].Dist2D(pts[0]) < 1.5) pts.RemoveAt(pts.Count - 1);
+                        if (pts.Count < 3 || z1 - z0 < 1) { problems.Add($"part {n + 1}: too small"); continue; }
+                        var loop = new CurveArray();
+                        var arcs = ArcRuns(pts);
+                        for (int i = 0; i < pts.Count;)
+                        {
+                            if (arcs.TryGetValue(i, out int end))
+                            {
+                                int mid = (i + end) / 2; if (mid == i) mid = i + 1;
+                                try
+                                {
+                                    // an arc is kept only if every vertex it replaces lies on it (a straight side caught in the run bulged 54 mm on the 6F vent)
+                                    var arc = Arc.Create(P(pts[i]), P(pts[end % pts.Count]), P(pts[mid % pts.Count]));
+                                    bool fits = true;
+                                    for (int k = i; k < end && fits; k++)
+                                    {
+                                        Pt a0 = pts[k % pts.Count], a1 = pts[(k + 1) % pts.Count];
+                                        fits = arc.Distance(P(a1)) * Mm <= 3 && arc.Distance(P(new Pt((a0.X + a1.X) / 2, (a0.Y + a1.Y) / 2))) * Mm <= 3;   // edge midpoints too: a long straight side has no vertex mid-way
+                                    }
+                                    if (fits) { loop.Append(arc); i = end; continue; }
+                                }
+                                catch { }
+                            }
+                            loop.Append(Line.CreateBound(P(pts[i]), P(pts[(i + 1) % pts.Count])));
+                            i++;
+                        }
+                        var prof = new CurveArrArray(); prof.Append(loop);
+                        try
+                        {
+                            var ex = fdoc.FamilyCreate.NewExtrusion(true, prof, sp, z1 / Mm);
+                            ex.get_Parameter(BuiltInParameter.EXTRUSION_START_PARAM).Set(z0 / Mm);
+                            ex.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM).Set(z1 / Mm);
+                            fm.AssociateElementParameterToFamilyParameter(ex.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM), mat);
+                            kept++;
+                        }
+                        catch (Exception e) { problems.Add($"part {n + 1}: {e.Message}"); }
+                    }
+                    if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Revit would not keep the family");
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                fdoc.SaveAs(path, new SaveAsOptions { OverwriteExistingFile = true });
+                return kept;
+            }
+            finally { fdoc.Close(false); }
+        }
+
+        /// <summary>
         /// A Generic Model family of extrusions, one per piece: sketched on a vertical plane facing out (outSign: +1 when
         /// the facade's outside is the family's +Y), from V0 to V1. Saved to path.
         /// </summary>
