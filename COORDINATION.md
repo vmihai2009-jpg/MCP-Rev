@@ -395,6 +395,12 @@ Entry format (copy this):
 
 ## Projects side (Mihai's personal account)
 
+### 2026-12-08 (evening): hub 1.70.0, true cornice profiles (P2) and surround_family (P4)
+- `facade_profile` traces each band's profile from the section's own lines AND arcs (`method: outline`, now the default; `sampled` = old 10 mm steps): a moulding drawn as an arc stays one arc in the Profile family; the band's top and bottom snap to the elevation's lines within 25 mm. Falls back to the sampled profile per band if Revit refuses the traced one (said in notes).
+- New `surround_family`: one Generic Model family per window-surround design (architrave steps, sill with horns, hood, pediment triangular/segmental, keystone, from facade_detail_map) placed at every window of it; depths from `architrave_mm`/`sill_mm`/`hood_mm`/`pediment_mm`/`keystone_mm` (or a facade_decision), else defaults flagged GUESSED in the answer and the family's Type Comments. Tagged like facade_types, so facade_relief leaves those boxes out.
+- Fix: `facade_decision` was not registered in 1.69.0 (Hub line moved under it); it is now.
+- **Org side, please run on Swallow Place F24 (and F45):** facade_depth_check -> facade_profile dry_run:false -> surround_family apply:true -> facade_relief -> facade_depth_check + facade_correspondence. Report depthPct and coverage before/after; open one BG profile and one BG Surround family to see they're right.
+
 ### 2026-12-08 (later): hub 1.69.0, facade corrections that count
 - Mihai: "when I tell it to improve how it modelled the facade, it should actually count". Three changes, every write tool, no new habits needed:
   - **A. Edits survive re-runs.** Everything a write tool adds is fingerprinted (type + box, extensible storage). When a facade builder (facade_types, facade_relief incl. mansard/columns/bands, facade_rustication, roof_detail) clears its earlier pieces, a piece changed since it was built is KEPT and listed in `edited_kept`; the rebuilt twin at its built position is left out (`rebuilt_left_out`). `replace_edited: true` = old behaviour. Pieces built before 1.69.0 have no fingerprint: cleared as before.

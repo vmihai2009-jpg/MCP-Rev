@@ -201,6 +201,7 @@ namespace BarrGazetas.RevitMcp
                     ("profile_from", S("string", "Take the profile from the section that crosses THIS other facade (a curved corner or return whose cornice runs on from a neighbouring front no section of its own crosses); bands are still swept only where this facade's elevation draws them"), false),
                     ("bands_only", S("boolean", "Leave the mansard out (default false; always true with profile_from)"), false),
                     ("as", S("string", "sweeps (default: profile families + native wall sweeps, editable) or shapes (DirectShapes)"), false),
+                    ("method", S("string", "outline (default, 1.70.0): each band's profile is the section's own lines and arcs, its top and bottom snapped to the elevation's lines; sampled: the outermost line every 10 mm (before 1.70.0)"), false),
                     ("dry_run", S("boolean", "Only report (default true)"), false)),
                 Run = (app, a) =>
                 {
@@ -267,6 +268,12 @@ namespace BarrGazetas.RevitMcp
                     // draws the most vertical wall over the storeys
                     double face = SectionProfile.WallFace(prof, 0, sWallTop);
                     prof = prof.Select(l => (new Pt(l.Item1.X - face, l.Item1.Y), new Pt(l.Item2.X - face, l.Item2.Y))).ToList();
+                    // 1.70.0 (P2): the section's arcs too, each as start / middle / end in the same frame, so a moulding stays one arc
+                    Pt SecPt(Pt q) => new Pt(outSign * (q.X - sheetX0) - face, heights.Height(q.Y) - datumMm);
+                    var profArcs = dwg.Arcs.Where(c => DwgFile.LayerMatches(c.Layer, new[] { "*Profile*", "*Wall*" }) && In(c.PointAt(0)) && In(c.PointAt(1)))
+                        .Select(c => (SecPt(c.PointAt(0)), SecPt(c.PointAt(0.5)), SecPt(c.PointAt(1))))
+                        .Where(c => Math.Max(c.Item1.X, c.Item3.X) > -3000 && Math.Min(c.Item1.X, c.Item3.X) < 2500).ToList();
+                    bool outline = !string.Equals(Args.Str(a, "method"), "sampled", StringComparison.OrdinalIgnoreCase);
                     double z0 = prof.Min(l => Math.Min(l.Item1.Y, l.Item2.Y)), z1 = prof.Max(l => Math.Max(l.Item1.Y, l.Item2.Y));
                     var env = SectionProfile.Envelope(prof, z0, z1);
                     double roofMm = Args.Dbl(a, "roof_mm") ?? 250;
@@ -379,7 +386,23 @@ namespace BarrGazetas.RevitMcp
                         // a wall sweep runs a whole wall: only continuous bands become sweeps (drawn along >= 50% and <= 1 m tall, or >= 90%);
                         // local pieces at the section's bay (pediments, balconies) stay relief until they have their own families
                         bool Continuous((List<Pt> r, List<(double a, double b)> runs, bool roof) x) { double cover = x.runs.Sum(q => q.b - q.a) / fl, h = x.r.Max(p => p.Y) - x.r.Min(p => p.Y); return cover >= 0.9 || cover >= 0.5 && h <= 1000; }
-                        if (asSweeps) revit.AddRange(BuildSweeps(app, doc, fid, placed.Where(x => !x.roof && Continuous(x)).Select(x => (x.r, x.runs)).ToList(), fa, ux, uy, nx, ny, sweepLog, ref made, ref failed));
+                        if (asSweeps)
+                        {
+                            var bandsHere = placed.Where(x => !x.roof && Continuous(x)).Select(x => (x.r, x.runs)).ToList();
+                            List<List<PSeg>> loops = null;
+                            if (outline)
+                            {
+                                var snapZ = horiz.Where(h => h.u1 - h.u0 >= 500).Select(h => h.z).Distinct().ToList();
+                                loops = bandsHere.Select(b =>
+                                {
+                                    var snapNotes = new List<string>();
+                                    var lp = OutlineProfile.Trace(prof, profArcs, b.r.Min(p => p.Y), b.r.Max(p => p.Y), snapZ, 25, snapNotes);
+                                    sweepLog.Add(new { band = $"{b.r.Min(p => p.Y):0}-{b.r.Max(p => p.Y):0}", profile = lp == null ? "sampled (no outline traced)" : $"outline: {lp.Count} pieces, {lp.Count(q => q.IsArc)} arcs", snapped = snapNotes });
+                                    return lp;
+                                }).ToList();
+                            }
+                            revit.AddRange(BuildSweeps(app, doc, fid, bandsHere, fa, ux, uy, nx, ny, sweepLog, ref made, ref failed, loops));
+                        }
                         // the mansard: a native extrusion roof along the facade, its sketch the section's outer line
                         if (asSweeps && placed.Any(x => x.roof))
                         {
@@ -910,7 +933,7 @@ namespace BarrGazetas.RevitMcp
         /// draws and whose height holds the band, at the band's height above the wall's base. Re-running replaces them.
         /// </summary>
         internal static List<string> BuildSweeps(Autodesk.Revit.UI.UIApplication app, Document doc, string fid, List<(List<Pt> r, List<(double a, double b)> runs)> bands,
-                                                 Pt fa, double ux, double uy, double nx, double ny, List<object> log, ref int made, ref int failed)
+                                                 Pt fa, double ux, double uy, double nx, double ny, List<object> log, ref int made, ref int failed, List<List<PSeg>> loops = null)
         {
             var notes = new List<string>();
             var root = JsonNode.Parse(File.ReadAllText(Path.Combine(ReportsFolder(doc), "facades.json")));
@@ -918,11 +941,22 @@ namespace BarrGazetas.RevitMcp
                 .Select(v => v.GetValue<long>()).ToList() ?? new List<long>();
             string folder = Path.Combine(ReportsFolder(doc), "profiles");
             var files = new List<(string name, string path, double zb, List<(double a, double b)> runs, double outMm)>();
-            foreach (var (r, runs) in bands)
+            for (int bi = 0; bi < bands.Count; bi++)
             {
-                double zb = r.Min(p => p.Y);
+                var (r, runs) = bands[bi];
+                var lp = loops != null && bi < loops.Count ? loops[bi] : null;
+                // 1.70.0: the traced outline (lines and true arcs) when there is one; its bottom may have snapped to the elevation's line
+                double zb = lp != null ? lp.Min(q => Math.Min(q.A.Y, q.B.Y)) : r.Min(p => p.Y);
+                double outMm = lp != null ? OutlineProfile.Ring(lp).Max(p => p.X) : r.Max(p => p.X);
                 string name = $"BG profile {fid} {zb:0}";
-                try { files.Add((name, ProfileFamilyBuilder.Build(app, r.Select(p => new Pt(p.X, p.Y - zb)).ToList(), Path.Combine(folder, name + ".rfa")), zb, runs, r.Max(p => p.X))); }
+                string path = Path.Combine(folder, name + ".rfa");
+                try
+                {
+                    if (lp != null)
+                        try { files.Add((name, ProfileFamilyBuilder.Build(app, lp.Select(q => new PSeg { A = new Pt(q.A.X, q.A.Y - zb), B = new Pt(q.B.X, q.B.Y - zb), Mid = q.Mid.HasValue ? new Pt(q.Mid.Value.X, q.Mid.Value.Y - zb) : (Pt?)null }).ToList(), path), zb, runs, outMm)); continue; }
+                        catch (Exception ex) { notes.Add($"{name}: the traced outline was refused ({McpServer.Unwrap(ex).Message}); the sampled profile is used"); zb = r.Min(p => p.Y); outMm = r.Max(p => p.X); name = $"BG profile {fid} {zb:0}"; path = Path.Combine(folder, name + ".rfa"); }
+                    files.Add((name, ProfileFamilyBuilder.Build(app, r.Select(p => new Pt(p.X, p.Y - zb)).ToList(), path), zb, runs, outMm));
+                }
                 catch (Exception ex) { failed++; notes.Add($"{name}: {McpServer.Unwrap(ex).Message}"); }
             }
             int madeHere = 0, failedHere = 0;

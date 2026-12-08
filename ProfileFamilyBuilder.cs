@@ -32,6 +32,33 @@ namespace BarrGazetas.RevitMcp
         /// A profile family whose outline is ring (mm: X = out from the host face, Y = up from the sweep's height), saved
         /// to path. Returns path.
         /// </summary>
+        /// <summary>1.70.0: a profile from a traced outline: lines as lines, arcs as true arcs (curves stay curves).</summary>
+        internal static string Build(UIApplication app, IList<PSeg> loop, string path)
+        {
+            var fdoc = app.Application.NewFamilyDocument(Template(app));
+            try
+            {
+                using (var t = new Transaction(fdoc, "profile"))
+                {
+                    t.Start();
+                    var view = new FilteredElementCollector(fdoc).OfClass(typeof(ViewPlan)).Cast<ViewPlan>().FirstOrDefault(v => !v.IsTemplate)
+                        ?? throw new InvalidOperationException("The profile template has no plan view.");
+                    XYZ P(Pt q) => new XYZ(q.X / Mm, q.Y / Mm, 0);
+                    foreach (var s in loop)
+                    {
+                        if (s.A.Dist2D(s.B) < 1) continue;
+                        Curve c = s.IsArc ? (Curve)Arc.Create(P(s.A), P(s.B), P(s.Mid.Value)) : Line.CreateBound(P(s.A), P(s.B));
+                        fdoc.FamilyCreate.NewDetailCurve(view, c);
+                    }
+                    if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("Revit would not keep the profile");
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                fdoc.SaveAs(path, new SaveAsOptions { OverwriteExistingFile = true });
+                return path;
+            }
+            finally { fdoc.Close(false); }
+        }
+
         internal static string Build(UIApplication app, IList<Pt> ring, string path)
         {
             var fdoc = app.Application.NewFamilyDocument(Template(app));
