@@ -288,7 +288,7 @@ namespace BarrGazetas.RevitMcp
 
         private static string Safe(string s) => string.Concat((s ?? "model").Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch));
 
-        private static (Pt a, Pt b) SavedFacade(Document doc, string id)
+        internal static (Pt a, Pt b) SavedFacade(Document doc, string id)
         {
             string file = Path.Combine(ReportsFolder(doc), "facades.json");
             if (!File.Exists(file)) throw new ArgumentException($"No facades.json yet: run facade_list first, then use its ids (\"{id}\").");

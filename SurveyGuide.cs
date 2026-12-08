@@ -191,6 +191,16 @@ E. WHAT HAS GONE WRONG BEFORE (docs/FACADE-LESSONS.md has the full list; add to 
    facade_shift_fix can slide a window a whole bay on a repeating front: look at a moved element with dwg_image.
    Plain rear walls got carved-stone relief: classify the facade first. detail_support_check ""floating"" verdicts
    can be false: check with element_geometry before deleting. Type numbers from facade_detail_map change every run:
-   don't name families by them. Face-on scores say nothing about depth: always run facade_depth_check.";
+   don't name families by them. Face-on scores say nothing about depth: always run facade_depth_check.
+
+F. WHEN THE USER CORRECTS THE FACADE (1.69.0: corrections must count)
+   1. Record it first: facade_decision {facade, tool, args, note, source} (e.g. tool facade_types, args {depth_mm: 120},
+      source ""user"" or ""photo""). It is found again by the facade's line, so it holds after a rebuild renumbers facades.
+   2. Then re-run the builder on that facade. It gets the decision's values (see decisions_applied in the answer).
+   3. Pieces changed since they were built (by the user in Revit or by another tool) are kept on a re-run and listed in
+      edited_kept; replace_edited: true rebuilds them too. Never delete what the user edited without asking.
+   4. Every facade write is scored before and after (facade_check: coverage, depth_pct) and undone if it is worse.
+      If the user wants something the drawings don't show (a photo shows it), keep_if_worse: true, and say so.
+   5. Report the before/after numbers to the user, not just what the tool did.";
     }
 }

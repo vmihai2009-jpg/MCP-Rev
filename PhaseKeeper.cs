@@ -58,17 +58,24 @@ namespace BarrGazetas.RevitMcp
             return moved;
         }
 
-        /// <summary>Watches a tool call: what it adds goes into the survey's phase when the call ends.</summary>
-        internal static IDisposable Track(UIApplication app) => new Scope(app);
+        /// <summary>Watches a tool call: what it adds goes into the survey's phase when the call ends (unless movePhase is false),
+        /// and (1.69.0) is fingerprinted so a later run of a builder can tell a piece edited since from one left as built (EditGuard).</summary>
+        internal static Scope Track(UIApplication app, bool movePhase = true) => new Scope(app, movePhase);
 
-        private sealed class Scope : IDisposable
+        internal sealed class Scope : IDisposable
         {
             private readonly UIApplication _app;
+            private readonly bool _movePhase;
             private readonly Dictionary<Document, HashSet<ElementId>> _added = new Dictionary<Document, HashSet<ElementId>>();
+            /// <summary>Elements added, changed or deleted during the call (any document but families).</summary>
+            public int Changes { get; private set; }
+            /// <summary>Rebuilt pieces left out because an edited piece was kept in their place.</summary>
+            public int TwinsRemoved { get; private set; }
 
-            public Scope(UIApplication app)
+            public Scope(UIApplication app, bool movePhase)
             {
                 _app = app;
+                _movePhase = movePhase;
                 _app.Application.DocumentChanged += Changed;
             }
 
@@ -77,14 +84,32 @@ namespace BarrGazetas.RevitMcp
                 var doc = e.GetDocument();
                 if (doc == null || doc.IsFamilyDocument) return;
                 if (!_added.TryGetValue(doc, out var set)) _added[doc] = set = new HashSet<ElementId>();
-                foreach (var id in e.GetAddedElementIds()) set.Add(id);
+                var added = e.GetAddedElementIds();
+                foreach (var id in added) set.Add(id);
+                Changes += added.Count + e.GetModifiedElementIds().Count + e.GetDeletedElementIds().Count;
             }
 
             public void Dispose()
             {
                 _app.Application.DocumentChanged -= Changed;
                 foreach (var kv in _added)
-                    try { if (kv.Value.Count > 0 && kv.Key.IsValidObject && !kv.Key.IsReadOnly) Apply(kv.Key, kv.Value); }
+                    try
+                    {
+                        var doc = kv.Key;
+                        if (kv.Value.Count == 0 || !doc.IsValidObject || doc.IsReadOnly) continue;
+                        var live = kv.Value.Where(id => doc.GetElement(id) != null).ToList();
+                        if (live.Count == 0) continue;
+                        var target = _movePhase ? SurveyPhase(doc) : null;
+                        BuildTools.Tx.Run(doc, "MCP: file what was built", () =>
+                        {
+                            var twins = EditGuard.Twins(doc, live);
+                            if (twins.Count > 0) { try { doc.Delete(twins); TwinsRemoved += twins.Count; } catch { } live = live.Where(id => doc.GetElement(id) != null).ToList(); }
+                            if (target != null)
+                                foreach (var e in live.Select(id => doc.GetElement(id)).Where(e => e != null && !(e is ElementType) && IsBuilding(e)))
+                                    try { var p = e.get_Parameter(BuiltInParameter.PHASE_CREATED); if (p != null && !p.IsReadOnly && p.AsElementId() != target.Id) p.Set(target.Id); } catch { }
+                            EditGuard.Stamp(doc, live);
+                        });
+                    }
                     catch { /* never fail the tool call for this */ }
             }
         }

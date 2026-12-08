@@ -395,6 +395,13 @@ Entry format (copy this):
 
 ## Projects side (Mihai's personal account)
 
+### 2026-12-08 (later): hub 1.69.0, facade corrections that count
+- Mihai: "when I tell it to improve how it modelled the facade, it should actually count". Three changes, every write tool, no new habits needed:
+  - **A. Edits survive re-runs.** Everything a write tool adds is fingerprinted (type + box, extensible storage). When a facade builder (facade_types, facade_relief incl. mansard/columns/bands, facade_rustication, roof_detail) clears its earlier pieces, a piece changed since it was built is KEPT and listed in `edited_kept`; the rebuilt twin at its built position is left out (`rebuilt_left_out`). `replace_edited: true` = old behaviour. Pieces built before 1.69.0 have no fingerprint: cleared as before.
+  - **B. Before/after on every facade write.** A write call with `facade` is scored before and after (facade_correspondence coverage, facade_depth_check depthPct) inside one TransactionGroup and undone if coverage drops > 0.01 or depth > 1 point (`facade_check` in the answer). `keep_if_worse: true` keeps it, `verify: false` skips.
+  - **C. `facade_decision`**: records a correction as argument values for a builder on a facade, keyed by the facade's LINE (reports folder, facade-decisions.json). Every later call of that tool on that facade gets them unless the call sets its own (`decisions_applied`). `ignore_decisions: true` skips.
+- facade_guide section F tells Claude the routine. **Org side, please try on a facade you've already corrected by hand:** move one facade_types piece in Revit, re-run facade_types on that facade (is it kept, no duplicate?); record a facade_decision (e.g. depth_mm) and re-run (decisions_applied, facade_check numbers); note how long the before/after adds.
+
 ### 2026-12-08: hub 1.66.0, five tools from the peer Revit MCP servers
 - New: `wall_face_probe`, `family_params`, `checkpoint` + `undo_if_new_warnings` on every write tool, `tool_groups` + `tool_run` (lean tool list, off by default), `send_code` (user approves each script in Revit). See the catalogue above.
 - Compiles against the Revit 2025.4 API here; MCP smoke tests pass. **Not yet run in real Revit. Org side, please try on Mount Row:** (1) `wall_face_probe` on 10 single-line wall lines from `cad_lines` (does `side`/`face` match what you see?); (2) `family_params` list on a window surround or profile family, then a preview add; (3) `checkpoint` then a write tool with `undo_if_new_warnings: 0`; (4) `send_code` with `return doc.Title;` (does the C# compiler load next to Dynamo? the Yes/No box shows?); (5) `tool_groups {lean: true}`, reconnect, count the listed tools. Record results here.

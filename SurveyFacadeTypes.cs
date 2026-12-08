@@ -83,7 +83,7 @@ namespace BarrGazetas.RevitMcp
                         {
                             string tag = $"MCP|facade_types|{c.fid}|{t.Id}|";
                             var old = new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Where(e => (e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? "").StartsWith(tag)).Select(e => e.Id).ToList();
-                            if (old.Count > 0) doc.Delete(old);
+                            if (old.Count > 0) EditGuard.Delete(doc, old);
                             FamilySymbol sym = null;
                             if (famArg != null)
                             {
