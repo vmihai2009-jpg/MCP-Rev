@@ -1,6 +1,6 @@
 ---
 name: revit-survey-scoring
-description: Use when measuring a Revit model against its survey DWGs: scoring walls, openings, levels, sections, stairs, ceilings or facades, reading a score and its causes, deciding what to fix first, or comparing runs over time. Use it for how close is it, re-score, is this floor 1:1, did that fix help, even if score isn't said.
+description: "Use when measuring a Revit model against its survey DWGs: scoring walls, openings, levels, sections, stairs, ceilings or facades, reading a score and its causes, deciding what to fix first, or comparing runs over time. Use it for how close is it, re-score, is this floor 1:1, did that fix help, even if score isn't said."
 ---
 
 # Score the model against the survey

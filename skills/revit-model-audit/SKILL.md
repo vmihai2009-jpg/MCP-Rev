@@ -1,6 +1,6 @@
 ---
 name: revit-model-audit
-description: Use when auditing a Revit survey model (warnings, clashes, editability, curves in pieces, too many types) or the MCP-Rev / Survey to Revit plugins: why scores aren't improving, whether lessons reached the build code, whether the standing rules hold, what to fix next. Use it for review the repos, what's wrong with the plugin or why no progress, even without the word audit.
+description: "Use when auditing a Revit survey model (warnings, clashes, editability, curves in pieces, too many types) or the MCP-Rev / Survey to Revit plugins: why scores aren't improving, whether lessons reached the build code, whether the standing rules hold, what to fix next. Use it for review the repos, what's wrong with the plugin or why no progress, even without the word audit."
 ---
 
 # Audit: the model, or the plugins

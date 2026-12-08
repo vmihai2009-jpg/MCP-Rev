@@ -1,6 +1,6 @@
 ---
 name: revit-new-survey-model
-description: Use when starting a new Revit model of an existing building from survey drawings (DWG, or vector PDF turned into DWG) with Survey to Revit (S2R) and the MCP hub: reading the drawings, layer rules, building, survey coordinates, keying elevations and sections, first score. Use it for a new survey job, build the model from these drawings, or rebuild a floor, even if S2R isn't named.
+description: "Use when starting a new Revit model of an existing building from survey drawings (DWG, or vector PDF turned into DWG) with Survey to Revit (S2R) and the MCP hub: reading the drawings, layer rules, building, survey coordinates, keying elevations and sections, first score. Use it for a new survey job, build the model from these drawings, or rebuild a floor, even if S2R isn't named."
 ---
 
 # New model from a survey with Survey to Revit

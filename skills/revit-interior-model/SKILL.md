@@ -1,6 +1,6 @@
 ---
 name: revit-interior-model
-description: Use when finishing or correcting a Revit survey model after the Survey to Revit build: walls off the DWG faces, single-line walls, windows and doors, door swings, floor levels and steps, ceilings, stairs that don't reach the floor above, cores, rooms, floors with no survey, sheets. Use it whenever the ask is to fix a floor or get it to 95%, even without the word interior. Facade detail has its own skill.
+description: "Use when finishing or correcting a Revit survey model after the Survey to Revit build: walls off the DWG faces, single-line walls, windows and doors, door swings, floor levels and steps, ceilings, stairs that don't reach the floor above, cores, rooms, floors with no survey, sheets. Use it whenever the ask is to fix a floor or get it to 95%, even without the word interior. Facade detail has its own skill."
 ---
 
 # Interior: finish the base model to the survey

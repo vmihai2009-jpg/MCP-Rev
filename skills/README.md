@@ -1,32 +1,49 @@
 # Claude skills for this project
 
-Five workflow skills, so a Claude session loads only the guide its task needs instead of reading COORDINATION.md
+Six workflow skills, so a Claude session loads only the guide its task needs instead of reading COORDINATION.md
 (saves tokens). Each one carries Mihai's standing rules, the targets, the order of work and the key past mistakes,
-and points to the repo docs for detail.
+and points to the repo docs for detail. This folder is the master copy.
 
 | Skill | Use it for |
 |---|---|
-| `revit-new-survey-model` | Starting a model from survey DWGs with Survey to Revit |
-| `revit-interior-model` | Finishing walls, doors, rooms, ceilings, stairs, floors, sheets after the build |
-| `revit-facade-1to1` | Facade detail work and corrections |
+| `revit-new-survey-model` | Starting a model from survey DWGs (or PDFs) with Survey to Revit |
+| `revit-interior-model` | Finishing walls, doors, levels, ceilings, stairs, rooms, unsurveyed floors, sheets after the build |
+| `revit-facade-1to1` | Facade detail work, corrections and facade checks |
 | `revit-survey-scoring` | Scoring against the DWGs and reading the score |
 | `revit-model-audit` | Auditing a model, or the plugins' progress |
+| `bgert-epd-spec-sheet` | An EPD PDF into the Barr Gazetas BGERT material spec sheet |
 
-## Install on a Claude account (for the Claude on that account)
+Files: `<name>/SKILL.md` (the skill), `manifest.json` (name, description and sha256 of each SKILL.md),
+`dist/<name>.skill` (ready-to-upload package), `build.py` (rebuilds manifest + dist), `install-skills.ps1`
+(installs for Claude Code on this machine).
 
-Claude can't save skills into an account by writing files. Do this:
+## For any Claude that opens this repo: install or update the skills (do this once per session)
 
-1. **Claude.ai chat or Cowork:** for each folder here, read its `SKILL.md` and offer it to the person with the
-   `propose_skills` tool (kind `new`, name = folder name, description = the frontmatter line, skillMd = the file).
-   The person presses Save on each card. Max 3 per call: call twice. If the tool isn't there, the person can upload
-   each folder as a zip in claude.ai Settings > Capabilities > Skills.
-2. **Claude Code on the person's machine:** copy each folder to `~/.claude/skills/<name>/` (personal) or to
-   `.claude/skills/<name>/` in a repo. Example (PowerShell, from this repo):
-   `Copy-Item -Recurse skills\revit-* $HOME\.claude\skills\`
+Claude can't write skills into an account by itself; the person confirms each one. So:
 
-## Keeping them current
+1. Compare. For each entry in `manifest.json`, look in your own list of available skills.
+   - Missing: the skill is not installed.
+   - Present but its description differs from the manifest, or (if you can read the installed SKILL.md) its
+     sha256 differs: the installed copy is out of date.
+   - All present and current: say nothing and carry on.
+2. Offer what is missing or out of date, without being asked, in one go:
+   - **claude.ai chat, Cowork or Claude Code with the `propose_skills` tool:** read the repo's `SKILL.md` and
+     propose it (kind `new` for a missing one, kind `improvement` with `target` = name for an out-of-date one;
+     name = folder name, description = the manifest description, skillMd = the file text). At most 3 per call:
+     if more, call again after the person answers. If the tool answers `rate_limited`, wait and try later; tell
+     the person in one line.
+   - **Claude Code on the person's machine, no `propose_skills`:** run `skills/install-skills.ps1` (copies to
+     `~/.claude/skills/`, only what changed). Say which skills it installed.
+   - **Neither:** tell the person in one line which skills are new or changed and that they can upload
+     `skills/dist/<name>.skill` in claude.ai Settings > Capabilities > Skills.
+3. Never report a skill as saved until the person has saved it.
 
-- The skills name only the stable core tools and tell Claude to get the live list (`mcp_status`, `tool_groups`,
-  `facade_guide`), and that the repo docs win where they differ. So new tools don't break them.
-- When a workflow changes, update the `SKILL.md` here in the same commit as the change, and re-offer it on each
-  account (`propose_skills` kind `improvement`, only the changed lines). This folder is the master copy.
+## Changing a skill
+
+- Edit `<name>/SKILL.md` in the same commit as the workflow change it describes, then run
+  `python skills/build.py` and commit `manifest.json` and `dist/` with it. That changed sha256 is what tells
+  every other Claude to offer the update.
+- Keep the description in double quotes in the frontmatter (it contains colons; unquoted it is invalid YAML
+  and the upload is refused).
+- The skills name only stable core tools and tell Claude to get the live list (`mcp_status`, `tool_groups`,
+  `facade_guide`), and that the repo docs win where they differ, so new tools don't break them.

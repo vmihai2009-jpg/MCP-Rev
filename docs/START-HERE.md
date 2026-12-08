@@ -31,6 +31,7 @@ The human-made 7 Swallow Place model is a benchmark for how to model, not for po
 
 ## 3. How to work a survey
 
+0. Skills: compare `skills/manifest.json` with your installed skills and offer any missing or changed one (routine in `skills/README.md`).
 1. `mcp_status`, then load the prompt `survey_to_one_to_one` and follow it (it is the single script).
 2. Score first and last: `survey_fidelity` (or `survey_run`, one call per floor). No score, no work.
 3. Fix causes, not items: read the grouped causes; never dozens of hand edits.
@@ -43,7 +44,7 @@ The human-made 7 Swallow Place model is a benchmark for how to model, not for po
 | Task | Read |
 |---|---|
 | Running the tools on a real model (org side) | `COORDINATION.md`: the "Start here (org side)" section at the top (current asks) and Part 1's rows for the tools you will call |
-| Any of: new model, interior, facade, scoring, audit | The matching skill in `skills/` (install: `skills/README.md`) |
+| Any of: new model, interior, facade, scoring, audit, EPD to BGERT | The matching skill in `skills/` (install/update: `skills/README.md`) |
 | Facade detail | `facade_guide` (tool), then `docs/FACADE-LESSONS.md` |
 | Finishing a base model after the S2R build (missing walls, door swings, stairs, floors with no survey, sheet series) | `docs/BUILD-LESSONS.md` |
 | Changing a tool's code | The tool's own file, its test in `tests/SurveyCore`, the matching Part 1 row in `COORDINATION.md` (update it in the same commit) |

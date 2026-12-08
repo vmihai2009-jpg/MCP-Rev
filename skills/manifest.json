@@ -1,0 +1,46 @@
+{
+  "skills": [
+    {
+      "name": "bgert-epd-spec-sheet",
+      "description": "Turn a manufacturer's EPD (Environmental Product Declaration, EN 15804) PDF into the Barr Gazetas BGERT material spec sheet the BGERT Revit Material Editor imports. Use it whenever an EPD is attached or someone wants embodied carbon, GWP or A1-A3 figures as a BGERT material.",
+      "skill_md": "skills/bgert-epd-spec-sheet/SKILL.md",
+      "package": "skills/dist/bgert-epd-spec-sheet.skill",
+      "sha256": "c6485f14092d6ac80ae4cf46947ad94fba6ed827afcdf6c25914f09fa794affe"
+    },
+    {
+      "name": "revit-facade-1to1",
+      "description": "Use for any facade work in Revit through the MCP hub: cornices, string courses, bands, window surrounds and architraves, pediments, consoles, pilasters and columns, relief, rustication, mansards, curved fronts, window families from the elevations, or correcting and re-checking a modelled facade. Use it even when the ask only says the front, the elevation or make it match the drawing.",
+      "skill_md": "skills/revit-facade-1to1/SKILL.md",
+      "package": "skills/dist/revit-facade-1to1.skill",
+      "sha256": "564a35ee1845a1ce5faa6f9ef5d136e3dfaf87e663609c48dd3c6c8f34423a23"
+    },
+    {
+      "name": "revit-interior-model",
+      "description": "Use when finishing or correcting a Revit survey model after the Survey to Revit build: walls off the DWG faces, single-line walls, windows and doors, door swings, floor levels and steps, ceilings, stairs that don't reach the floor above, cores, rooms, floors with no survey, sheets. Use it whenever the ask is to fix a floor or get it to 95%, even without the word interior. Facade detail has its own skill.",
+      "skill_md": "skills/revit-interior-model/SKILL.md",
+      "package": "skills/dist/revit-interior-model.skill",
+      "sha256": "6881de32fb90b872d7ad763e5d04e15bdd7506fefc33c98b642502bfebd8ab9e"
+    },
+    {
+      "name": "revit-model-audit",
+      "description": "Use when auditing a Revit survey model (warnings, clashes, editability, curves in pieces, too many types) or the MCP-Rev / Survey to Revit plugins: why scores aren't improving, whether lessons reached the build code, whether the standing rules hold, what to fix next. Use it for review the repos, what's wrong with the plugin or why no progress, even without the word audit.",
+      "skill_md": "skills/revit-model-audit/SKILL.md",
+      "package": "skills/dist/revit-model-audit.skill",
+      "sha256": "091dea71197fff63fbc46b9045c6a9ecd87bbcb651b193411c0c66663864eb0d"
+    },
+    {
+      "name": "revit-new-survey-model",
+      "description": "Use when starting a new Revit model of an existing building from survey drawings (DWG, or vector PDF turned into DWG) with Survey to Revit (S2R) and the MCP hub: reading the drawings, layer rules, building, survey coordinates, keying elevations and sections, first score. Use it for a new survey job, build the model from these drawings, or rebuild a floor, even if S2R isn't named.",
+      "skill_md": "skills/revit-new-survey-model/SKILL.md",
+      "package": "skills/dist/revit-new-survey-model.skill",
+      "sha256": "c105e60d280e2b0865aa423e616452ed10822b1a0497374b7e55ef7e061f0ebd"
+    },
+    {
+      "name": "revit-survey-scoring",
+      "description": "Use when measuring a Revit model against its survey DWGs: scoring walls, openings, levels, sections, stairs, ceilings or facades, reading a score and its causes, deciding what to fix first, or comparing runs over time. Use it for how close is it, re-score, is this floor 1:1, did that fix help, even if score isn't said.",
+      "skill_md": "skills/revit-survey-scoring/SKILL.md",
+      "package": "skills/dist/revit-survey-scoring.skill",
+      "sha256": "f1a76aa919ef910ef850956fcc847ecd821d06751b7d6fbc69a9c0dbf6c078e6"
+    }
+  ]
+}
