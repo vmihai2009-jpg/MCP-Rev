@@ -12,7 +12,7 @@
       "description": "Use for any facade work in Revit through the MCP hub: cornices, string courses, bands, window surrounds and architraves, pediments, consoles, pilasters and columns, relief, rustication, mansards, curved fronts, window families from the elevations, or correcting and re-checking a modelled facade. Use it even when the ask only says the front, the elevation or make it match the drawing. For one kind of detail on an already-keyed facade, revit-classical-details is narrower.",
       "skill_md": "skills/revit-facade-1to1/SKILL.md",
       "package": "skills/dist/revit-facade-1to1.skill",
-      "sha256": "00d1cb9eec02c402e04062a3ccf34c8cdc0a04b8eb0814045a3b13cbdd50b57a"
+      "sha256": "3c14f5e1effba2981afdd799e16be15922a162e0bc9d4aaa9f419c7264b02eb3"
     },
     {
       "name": "revit-interior-model",

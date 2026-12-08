@@ -46,6 +46,7 @@ Targets: **90% face-on** (`facade_correspondence` coverage) and **95% depth** (`
 - Passes that "worked" scored 0: always look at the picture.
 - Window depth judged from the bounding box looked 118-399 mm proud: judge depth from `element_geometry` solids, never the box.
 - `facade_shift_fix` slid a window onto a pilaster: a whole-bay move always matches on a repeating front.
+- On a repeating grid the elevation keying itself can land a bay off (1 James St F1: 1595 + 440 mm), and the height fit can be off by the level-text gap (~100 mm). Check the end windows and building corners, then pin `along_offset_mm` / `height_offset_mm` on the elevation-index entry (honoured by `facade_detail_map` / `facade_types` from hub 1.70.1). Lessons 33-35.
 - Facade ids (F24...) and type numbers (T17) change every run: identify a facade by its line, a piece by its Comments `box:`.
 - Precision is low because other facades' walls count; read coverage and the picture.
 - Hidden-line `check_view` takes minutes: use `dwg_image` / `facade_correspondence image: true`.

@@ -149,6 +149,9 @@ namespace BarrGazetas.RevitMcp
             var winLines = lines.Where(l => DwgFile.LayerMatches(l.Layer, new[] { "*Window*" })).ToList();
             var heights = ElevationFit.Heights(file.Texts.Where(t => ElevationFit.IsLevelText(t, DwgFile.LayerMatches(t.Layer, new[] { "*Level*" })) && t.At.Y >= yMin && t.At.Y <= yMax),
                                                lines.Where(l => ElevationFit.IsLevelLine(l, DwgFile.LayerMatches(l.Layer, new[] { "*Level*" }), file.Texts)), xMin, xMax);
+            // 1.70.1: honour the index entry's pinned height, as ElevationFrame does (facade_detail_map and facade_types read through here)
+            if (Args.Dbl(spec, "height_offset_mm") is double fixedH)
+                heights = new HeightFit { A = 1, B = fixedH, Marks = 0, Note = "height fixed by the index entry (height_offset_mm)" };
             var jambs = new List<double>();
             foreach (var cat in new[] { BuiltInCategory.OST_Windows, BuiltInCategory.OST_Doors })
                 foreach (var fi in new FilteredElementCollector(doc).OfCategory(cat).WhereElementIsNotElementType().OfType<FamilyInstance>())
@@ -161,6 +164,9 @@ namespace BarrGazetas.RevitMcp
                 }
             int? dir = Args.Dbl(spec, "along_direction") is double dg ? (dg < 0 ? -1 : 1) : (Args.Str(spec, "facade") != null ? 1 : (int?)null);
             var along = ElevationFit.Along(ElevationFit.Jambs(winLines), jambs, heights.A, 60, dir);
+            // 1.70.1: and its pinned position along (a repeating grid can make the jamb fit land a bay off)
+            if (Args.Dbl(spec, "along_offset_mm") is double fixedOff)
+                along = new AlongFit { Dir = dir ?? 1, Offset = fixedOff, Matched = 0, Note = "position fixed by the index entry (along_offset_mm)" };
             double datumMm = doc.ActiveProjectLocation.GetProjectPosition(XYZ.Zero).Elevation * Mm;
             return (heights, along, lines, fa, fb, fl, datumMm);
         }
