@@ -72,6 +72,11 @@ Grouped by purpose. "S2R" = Survey to Revit's tool; everything else is the hub's
 | Tool | What it's for |
 |---|---|
 | `mcp_status` | Start here: which add-ins are loaded, read-only mode, running jobs. |
+| `tool_groups` / `tool_run` | (1.66.0) The catalogue by group (facade, survey, dwg...), one tool's arguments, and running any tool by name. `lean: true` lists only ~20 core tools per session (saves tokens); everything else stays reachable through these two. |
+| `checkpoint` | (1.66.0) Saves the model and copies it to `<model>_checkpoints\` before a big run; `action: list`. Any write tool also takes `undo_if_new_warnings: N`: one undo step, undone if it leaves more than N new warnings. |
+| `wall_face_probe` | (1.66.0) Rays from drawn lines into the model: which wall face each line sits on (exterior / interior / inside the wall, off centre by), how far, wall thickness. For single-line walls and facade depth spot checks. Read-only. |
+| `family_params` | (1.66.0) A loadable family's parameter manager: list, add, formula, per-type values, rename, remove, new types; preview unless `apply: true`. Pairs with `family_dims` (labels dimensions). |
+| `send_code` | (1.66.0) A one-off C# script (method body); compiles, then Revit asks the user Yes/No before it runs; one undo step; `dry_run`. Scripts kept in `%AppData%\BarrGazetas\MCP\scripts`. Last resort. |
 | `survey_status` (S2R) | Survey to Revit's version, open project, what the last build made per floor, open review items. |
 | `job_status` | Result of a call handed back as a job. |
 | `get_model_info`, `list_levels`, `list_views`, `list_links`, `list_cad` | The model's levels, views, links and linked DWGs (with their layers and host view). |
@@ -386,6 +391,10 @@ Entry format (copy this):
 ---
 
 ## Projects side (Mihai's personal account)
+
+### 2026-12-08: hub 1.66.0, five tools from the peer Revit MCP servers
+- New: `wall_face_probe`, `family_params`, `checkpoint` + `undo_if_new_warnings` on every write tool, `tool_groups` + `tool_run` (lean tool list, off by default), `send_code` (user approves each script in Revit). See the catalogue above.
+- Compiles against the Revit 2025.4 API here; MCP smoke tests pass. **Not yet run in real Revit. Org side, please try on Mount Row:** (1) `wall_face_probe` on 10 single-line wall lines from `cad_lines` (does `side`/`face` match what you see?); (2) `family_params` list on a window surround or profile family, then a preview add; (3) `checkpoint` then a write tool with `undo_if_new_warnings: 0`; (4) `send_code` with `return doc.Title;` (does the C# compiler load next to Dynamo? the Yes/No box shows?); (5) `tool_groups {lean: true}`, reconnect, count the listed tools. Record results here.
 
 ### 2026-12-07: Photoshop moved to its own repo, PSMCP
 - `photoshop/PHOTOSHOP-LESSONS.md` now lives in [vmihai2009-jpg/PSMCP](https://github.com/vmihai2009-jpg/PSMCP) (history kept); the `photoshop/` folder is gone from MCP-Rev. Mihai's ask: keep Revit and Photoshop in separate repos.

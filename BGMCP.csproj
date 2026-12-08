@@ -12,7 +12,7 @@
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <Version>1.65.17</Version>
+    <Version>1.66.0</Version>
     <!-- Version conflicts between Revit's own references: harmless, Revit supplies its copies at run time. -->
     <NoWarn>$(NoWarn);MSB3277</NoWarn>
     <!-- Another Revit folder: dotnet build -p:RevitDir="D:\Revit 2025" -->
@@ -43,6 +43,8 @@
          Shipped next to BGMCP.Revit.dll; App resolves it from there. -->
     <PackageReference Include="ACadSharp" Version="3.8.0" />
     <PackageReference Include="PdfPig" Version="0.1.13" />
+    <!-- The C# compiler for send_code (MIT). Shipped next to BGMCP.Revit.dll; App resolves it from there. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
   </ItemGroup>
 
   <ItemGroup>

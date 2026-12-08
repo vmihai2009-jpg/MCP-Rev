@@ -197,6 +197,13 @@ namespace McpSmoke
             var quick = await Tool("smoke_slow", new JsonObject { ["seconds"] = 0.2 });
             Check("a quick call is answered directly, not as a job", quick.text.Contains("slept"), quick.text);
 
+            // ---- tool_run (1.66.0: lean tool list) ----
+            Check("tool_run is listed", names.Contains("tool_run"));
+            var viaRun = await Tool("tool_run", new JsonObject { ["tool"] = "smoke_echo", ["arguments"] = new JsonObject { ["text"] = "via" } });
+            Check("tool_run runs another tool by name", !viaRun.isError && viaRun.text.Contains("\"echo\":\"via\""), viaRun.text);
+            var runRun = await Tool("tool_run", new JsonObject { ["tool"] = "tool_run" });
+            Check("tool_run refuses to run itself", runRun.isError, runRun.text);
+
             // ---- prompts ----
             var prompts = (await Rpc("prompts/list"))["result"]?["prompts"] as JsonArray;
             Check("prompts/list has the add-in's prompt", prompts?.Any(p => p["name"]?.ToString() == "smoke_prompt") == true);
@@ -208,7 +215,7 @@ namespace McpSmoke
             await Task.Delay(300);
             lock (records)
             {
-                Check("every tool call is recorded (job_status and unknown tools are not calls)", records.Count == 17, records.Count.ToString());
+                Check("every tool call is recorded (job_status and unknown tools are not calls)", records.Count == 18, records.Count.ToString());
                 Check("a change refused in read-only mode is recorded", records.Any(r => r.Tool == "smoke_write" && !r.Ok && r.Error.Contains("read-only")));
                 Check("a failure is recorded with its message", records.Any(r => r.Tool == "smoke_boom" && !r.Ok && r.Error == "the wall fell over"));
                 Check("a job is recorded when it finishes, with its time", records.Any(r => r.Tool == "smoke_slow" && r.Job == jobId && r.Ok && r.Ms >= 3500));
