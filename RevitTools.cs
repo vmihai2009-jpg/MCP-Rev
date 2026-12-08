@@ -454,13 +454,26 @@ namespace BarrGazetas.RevitMcp
             yield return new RevitTool
             {
                 Name = "get_warnings",
-                Description = "Revit's warnings for the model, grouped by message with counts and example element ids. Good for a quick health check.",
-                InputSchema = McpServer.Obj(("limit", "integer", "Most kinds of warning to return (default 30)", false)),
+                Description = "Revit's warnings for the model, grouped by message with counts and example element ids. Good for a quick health check. " +
+                              "contains: only warnings whose message has that text, with every failing element id (e.g. 'opening doesn' to list all openings that cut nothing).",
+                InputSchema = McpServer.Obj(("limit", "integer", "Most kinds of warning to return (default 30)", false),
+                    ("contains", "string", "Only warnings whose message contains this text; returns every failing element id, not 12 examples", false)),
                 Run = (app, a) =>
                 {
                     var doc = Doc(app);
                     var warnings = doc.GetWarnings();
                     int limit = Int(a, "limit") ?? 30;
+                    string contains = Str(a, "contains");
+                    if (!string.IsNullOrEmpty(contains))
+                    {
+                        var hit = warnings.Where(w => w.GetDescriptionText().IndexOf(contains, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                        return new
+                        {
+                            warnings = hit.Count,
+                            messages = hit.Select(w => w.GetDescriptionText()).Distinct().ToList(),
+                            elementIds = hit.SelectMany(w => w.GetFailingElements()).Select(id => id.Value).Distinct().ToList(),
+                        };
+                    }
                     var groups = warnings.GroupBy(w => w.GetDescriptionText()).OrderByDescending(g => g.Count()).ToList();
                     return new
                     {
