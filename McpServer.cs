@@ -247,7 +247,9 @@ namespace BarrGazetas.RevitMcp
                                 "and ask before deleting or rebuilding. A call that takes long comes back as a job: check it with job_status. " +
                                 "Revit only runs requests when it is idle: if calls stall, ask the user to close any open dialog or finish the command in Revit. " +
                                 "Tools from other Barr Gazetas add-ins appear with their own prefix (survey_...) and do the heavy modelling: prefer them to placing elements one by one. " +
-                                "Before any facade detail work, call facade_guide and follow it.",
+                                "Before any facade detail work, call facade_guide and follow it. " +
+                                "Before a big run, call checkpoint; any tool that changes the model also takes undo_if_new_warnings: N (undone if it leaves more than N new Revit warnings). " +
+                                "If a tool you need is not listed, tool_groups finds it and tool_run runs it.",
                         });
                     }
                     case "ping": return Result(id, new JsonObject());
@@ -306,6 +308,21 @@ namespace BarrGazetas.RevitMcp
                     Description = "The result of a call that was handed back as a job because it was taking long (a build, a big query). Waits a little for it to finish. Do not start the same call again while its job is running.",
                     InputSchema = Obj(("job", "string", "The job id that was returned", true), ("wait_seconds", "integer", "How long to wait for it (default 25, at most 45)", false)),
                 },
+                new ToolInfo
+                {
+                    Name = "tool_run",
+                    Description = "Run any tool by name, including the ones left out of the tool list (tool_groups lists them with their arguments). Same checks as calling it directly.",
+                    InputSchema = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["tool"] = new JsonObject { ["type"] = "string", ["description"] = "The tool's name" },
+                            ["arguments"] = new JsonObject { ["type"] = "object", ["description"] = "Its arguments" },
+                        },
+                        ["required"] = new JsonArray("tool"),
+                    },
+                },
             };
             var names = new HashSet<string>(list.Select(t => t.Name));
             foreach (var t in _tools())
@@ -326,6 +343,14 @@ namespace BarrGazetas.RevitMcp
             string name = (p["name"] as JsonValue)?.GetValue<string>();
             var args = p["arguments"] as JsonObject ?? new JsonObject();
             if (name == "job_status") return await JobStatus(args);
+            if (name == "tool_run")
+            {
+                // 1.66.0: runs any tool by name, listed or not (lean tool list): same checks, log and jobs as a direct call
+                name = (args["tool"] as JsonValue)?.ToString();
+                args = (args["arguments"] as JsonObject)?.DeepClone() as JsonObject ?? new JsonObject();
+                if (string.IsNullOrEmpty(name) || name == "tool_run") return Fail(ToolError.BadArgument, "tool_run needs tool: the name of another tool (see tool_groups).");
+                if (name == "job_status") return await JobStatus(args);
+            }
 
             var tool = AllTools().FirstOrDefault(t => t.Name == name);
             if (tool == null) return Fail(ToolError.UnknownTool, "There is no tool called " + name + ". See tools/list.");

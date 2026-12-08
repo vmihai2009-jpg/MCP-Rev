@@ -43,7 +43,7 @@ namespace BarrGazetas.RevitMcp
             var revitTools = RevitTools.All().Concat(RevitTools.Repair()).Concat(BuildTools.All()).Concat(SurveyTools.All()).Concat(SurveyTools.Facade())
                 .Concat(SurveyTools.Phase1()).Concat(SurveyTools.Phase2()).Concat(SurveyTools.Phase2Index()).Concat(SurveyTools.Phase3())
                 .Concat(ReferenceTools.All()).Concat(ModelAnalysisTools.All()).Concat(HostTools.All()).Concat(SurveyTools.Phase4()).Concat(SurveyTools.WindowLook()).Concat(SurveyTools.FacadeReliefTools()).Concat(SurveyTools.FacadeMapTools()).Concat(SurveyTools.FacadeCheckTools()).Concat(SurveyTools.FacadeCourseTools()).Concat(SurveyTools.FacadeSupportTools()).Concat(SurveyTools.CurveTools()).Concat(SurveyTools.FacadeShiftTools()).Concat(SurveyTools.ElevationFitTools()).Concat(SurveyTools.RusticationTools()).Concat(SurveyTools.RoofTools()).Concat(SurveyTools.FacadeTypeTools()).Concat(SurveyTools.RegistrationTools()).Concat(SurveyTools.LayerRoleTools()).Concat(SurveyTools.ConflictTools()).Concat(SurveyTools.ReviewQueueTools()).Concat(SurveyTools.EditabilityTools()).Concat(SurveyTools.OpeningClusterTools()).Concat(SurveyTools.CoreTools()).Concat(SurveyTools.RoofSolverTools()).Concat(SurveyTools.EnclosureTools()).Concat(SurveyTools.FacadeDepthTools()).Concat(SurveyTools.CurvedFrontTools())
-                .Concat(SurveyTools.FloorSteps()).Concat(SurveyTools.Terrain()).Concat(RoomTools.All()).Concat(SurveyTools.Sections3D()).Concat(SurveyTools.Views()).Concat(SurveyTools.SheetViews()).Concat(SurveyTools.SheetRevisions()).Concat(SurveyTools.ViewMarkup()).Concat(SurveyTools.BayStudy()).Concat(SurveyTools.TypeJoin()).Concat(SurveyTools.CadOverlay()).Concat(SurveyTools.FamilyForms()).Concat(SurveyTools.ViewOut()).Concat(SurveyTools.Speed()).ToList();
+                .Concat(SurveyTools.FloorSteps()).Concat(SurveyTools.Terrain()).Concat(RoomTools.All()).Concat(SurveyTools.Sections3D()).Concat(SurveyTools.Views()).Concat(SurveyTools.SheetViews()).Concat(SurveyTools.SheetRevisions()).Concat(SurveyTools.ViewMarkup()).Concat(SurveyTools.BayStudy()).Concat(SurveyTools.TypeJoin()).Concat(SurveyTools.CadOverlay()).Concat(SurveyTools.FamilyForms()).Concat(SurveyTools.ViewOut()).Concat(SurveyTools.Speed()).Concat(ProbeTools.All()).Concat(SafetyTools.All()).ToList();
             // batch runs the others (and other add-ins' tools, called directly: it is already on Revit's thread) as one undo step
             revitTools.Add(BatchTool.Make(revitTools, (app, tool, args) => Providers.CallHere(app, tool, args), Compact));
             // survey_run drives score -> autofix -> score per floor (and Survey to Revit's survey_build when asked)
@@ -65,11 +65,20 @@ namespace BarrGazetas.RevitMcp
                     // write tools: what they add goes into the survey's phase (Existing), not the project's latest
                     // ...unless the call names a phase itself (a proposed-scheme model: "phase": "New Construction"), which then wins
                     bool ownPhase = args != null && args.ToJsonString().Contains("\"phase\"");
-                    using (Popups.Scope(app)) using (Reference.Use(docName)) using (t.Write && !ownPhase ? PhaseKeeper.Track(app) : null) result = t.Run(app, args);
+                    // 1.66.0: undo_if_new_warnings on any write tool: the whole call is one undo step, undone if it leaves more new Revit warnings than that
+                    var guard = t.Write ? WarningGuard.Start(app, t.Name, args) : null;
+                    try
+                    {
+                        using (Popups.Scope(app)) using (Reference.Use(docName)) using (t.Write && !ownPhase ? PhaseKeeper.Track(app) : null) result = t.Run(app, args);
+                    }
+                    catch { guard?.Abandon(); throw; }
+                    guard?.Finish();
                     if (result is ToolContent content) return content.Encode(); // text with pictures (view_image, survey_section)
                     return result as string ?? JsonSerializer.Serialize(result, Compact);
                 }),
             }).ToList();
+
+            _own.Add(ToolGroups.Make(() => _own, () => Settings, Apply));
 
             Providers = new Providers(async call => (string)await _dispatcher.InvokeAsync(app => call(app)));
 
@@ -100,6 +109,9 @@ namespace BarrGazetas.RevitMcp
 
         public IReadOnlyList<ToolInfo> Tools()
         {
+            // lean tool list (1.66.0): only the core tools are listed; the learning group stays hidden in every mode
+            bool lean = Settings.LeanToolList;
+            foreach (var t in _own) t.Hidden = ModelAnalysisTools.Group.Contains(t.Name) || (lean && !ToolGroups.Core.Contains(t.Name));
             var taken = new HashSet<string>(_own.Select(t => t.Name));
             var all = new List<ToolInfo>(_own);
             foreach (var t in Providers.Tools())

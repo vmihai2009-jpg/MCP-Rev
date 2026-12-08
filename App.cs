@@ -33,7 +33,7 @@ namespace BarrGazetas.RevitMcp
             AppDomain.CurrentDomain.AssemblyResolve += (_, e) =>
             {
                 string name = new System.Reflection.AssemblyName(e.Name).Name;
-                if (name != "ACadSharp" && name != "CSUtilities") return null;
+                if (name != "ACadSharp" && name != "CSUtilities" && name != "Microsoft.CodeAnalysis" && name != "Microsoft.CodeAnalysis.CSharp") return null; // + the C# compiler for send_code (1.66.0)
                 string dll = Path.Combine(here, name + ".dll");
                 return File.Exists(dll) ? System.Reflection.Assembly.LoadFrom(dll) : null;
             };

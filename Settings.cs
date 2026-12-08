@@ -18,6 +18,8 @@ namespace BarrGazetas.RevitMcp
         public bool ReadOnly { get; set; }
         /// <summary>Keep a line per call in the log file (tool, time taken, sizes; never the content).</summary>
         public bool LogCalls { get; set; } = true;
+        /// <summary>1.66.0: tools/list shows only the core tools; the rest are found with tool_groups and run with tool_run (saves tokens every session).</summary>
+        public bool LeanToolList { get; set; }
         /// <summary>The Connect window has been shown once, after the first switch-on.</summary>
         public bool Introduced { get; set; }
         /// <summary>Where the Updater looks for BGMCP-x.y.z.zip; empty means Downloads.</summary>
