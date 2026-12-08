@@ -472,6 +472,8 @@ namespace BarrGazetas.RevitMcp
                             warnings = hit.Count,
                             messages = hit.Select(w => w.GetDescriptionText()).Distinct().ToList(),
                             elementIds = hit.SelectMany(w => w.GetFailingElements()).Select(id => id.Value).Distinct().ToList(),
+                            // 1.68.2: each warning's own elements (failing + additional), e.g. the pairs to unjoin for "joined but do not intersect"
+                            each = hit.Select(w => w.GetFailingElements().Concat(w.GetAdditionalElements()).Select(id => id.Value).Distinct().ToList()).ToList(),
                         };
                     }
                     var groups = warnings.GroupBy(w => w.GetDescriptionText()).OrderByDescending(g => g.Count()).ToList();

@@ -82,7 +82,8 @@ Grouped by purpose. "S2R" = Survey to Revit's tool; everything else is the hub's
 | `replay_log` (1.67.0) | Crash backup: every model-changing call of the last 3 h (time, model, tool, full args, ids made), on disk in %LOCALAPPDATA%\BarrGazetas\MCP\replay whatever happens to Revit. After a crash, redo from it in order, mapping new ids from each result. |
 | `window_look_dxf` (1.67.0) | Window frames, glazing bars, cills and types read from an elevation DXF for listed windows (dry_run first). |
 | `get_model_info`, `list_levels`, `list_views`, `list_links`, `list_cad` | The model's levels, views, links and linked DWGs (with their layers and host view). |
-| `get_warnings`, `revit_model_check` (prompt) | Revit's warnings grouped; a quick health check. 1.67.1: `contains` returns every failing id for the matching warnings (e.g. all openings that cut nothing). |
+| `get_warnings`, `revit_model_check` (prompt) | Revit's warnings grouped; a quick health check. 1.67.1: `contains` returns every failing id for the matching warnings (e.g. all openings that cut nothing). 1.68.2: also `each`, every warning's own elements (the pairs for join_geometry unjoin). |
+| `glass_balustrade` (1.68.0) | Frameless glass panel balustrade as a family: builds/reuses "BG Glass Panel Balustrade <h>x<t>" (Generic Model, instance Panel Width, Material) and places equal panels with gaps along a path (e.g. a survey HANDRAIL polyline). dry_run first. |
 | `save_model` | Ctrl+S. Never Save As. |
 | `mcp_reload` | Load a newer hub build without restarting Revit (reference models must be re-opened after). |
 | `batch` | Up to 50 tool calls as one undo step; `$0.floor_id` passes a result on. |
