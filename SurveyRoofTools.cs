@@ -550,7 +550,7 @@ namespace BarrGazetas.RevitMcp
                             var old = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Roofs).WhereElementIsNotElementType()
                                 .Where(e => { var c = e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? ""; return c == tag || (c.StartsWith("MCP|facade_profile|") && c.EndsWith("|mansard")); })
                                 .Select(e => e.Id).ToList();
-                            if (old.Count > 0) { doc.Delete(old); removed = old.Count; }
+                            if (old.Count > 0) { removed = EditGuard.Delete(doc, old); }
                             step = "roof type";
                             var baseType = new FilteredElementCollector(doc).OfClass(typeof(RoofType)).Cast<RoofType>().FirstOrDefault(x => x.GetCompoundStructure() != null && x.FamilyName.IndexOf("Glazing", StringComparison.OrdinalIgnoreCase) < 0)
                                 ?? throw new InvalidOperationException("No basic roof type to start from.");

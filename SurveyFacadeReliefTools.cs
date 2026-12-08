@@ -160,7 +160,7 @@ namespace BarrGazetas.RevitMcp
                         {
                             var old = new FilteredElementCollector(doc).WhereElementIsNotElementType()
                                 .Where(e => (e is DirectShape || e is FamilyInstance) && (e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? "").StartsWith(tag)).Select(e => e.Id).ToList();
-                            if (old.Count > 0) doc.Delete(old);
+                            if (old.Count > 0) EditGuard.Delete(doc, old);
                             double ang = Math.Atan2(fr.Uy, fr.Ux);
                             foreach (var p in toPlace)
                             {
@@ -358,7 +358,7 @@ namespace BarrGazetas.RevitMcp
                         {
                             var old = new FilteredElementCollector(doc).OfClass(typeof(DirectShape)).Cast<DirectShape>()
                                 .Where(d => (d.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? "").StartsWith(tag)).Select(d => d.Id).ToList();
-                            if (old.Count > 0) doc.Delete(old);
+                            if (old.Count > 0) EditGuard.Delete(doc, old);
                             var along = new XYZ(ux, uy, 0); var nrm = new XYZ(nx, ny, 0);
                             XYZ P(Pt q) => new XYZ(fa.X / Mm, fa.Y / Mm, 0) + nrm * (q.X / Mm) + XYZ.BasisZ * (q.Y / Mm);
                             var wallSolids = new List<GeometryObject>(); var roofSolids = new List<GeometryObject>();
@@ -390,7 +390,7 @@ namespace BarrGazetas.RevitMcp
                             {
                                 var old = new FilteredElementCollector(doc).OfClass(typeof(ExtrusionRoof))
                                     .Where(e => (e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? "") == $"{tag}|mansard").Select(e => e.Id).ToList();
-                                if (old.Count > 0) doc.Delete(old);
+                                if (old.Count > 0) EditGuard.Delete(doc, old);
                                 // the earlier run's reference plane (its name must be free)
                                 var oldPlanes = new FilteredElementCollector(doc).OfClass(typeof(ReferencePlane)).Where(e => e.Name == $"BG mansard {fid}").Select(e => e.Id).ToList();
                                 if (oldPlanes.Count > 0) doc.Delete(oldPlanes);
@@ -712,7 +712,7 @@ namespace BarrGazetas.RevitMcp
                             // the earlier relief of this facade: shapes and placed families
                             var old = new FilteredElementCollector(doc).WhereElementIsNotElementType()
                                 .Where(e => (e is DirectShape || e is FamilyInstance) && (e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? "").StartsWith(tag)).Select(e => e.Id).ToList();
-                            if (old.Count > 0) { doc.Delete(old); removed = old.Count; }
+                            if (old.Count > 0) { removed = EditGuard.Delete(doc, old); }
                             double ang = Math.Atan2(fr.Uy, fr.Ux);
                             foreach (var p in plan)
                             {
@@ -742,7 +742,7 @@ namespace BarrGazetas.RevitMcp
                             var old = new FilteredElementCollector(doc).OfClass(typeof(DirectShape)).Cast<DirectShape>()
                                 .Where(d => (d.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString() ?? "").StartsWith(tag)
                                             && (zr.Count != 2 && ur.Count != 2)).Select(d => d.Id).ToList();
-                            if (old.Count > 0) { doc.Delete(old); removed = old.Count; }
+                            if (old.Count > 0) { removed = EditGuard.Delete(doc, old); }
                             var nrm = new XYZ(nx, ny, 0);
                             XYZ P(Pt q) => new XYZ((fr.A.X + fr.Ux * q.X) / Mm, (fr.A.Y + fr.Uy * q.X) / Mm, q.Y / Mm);
                             // one shape per storey band, so a storey can be hidden or rebuilt on its own
@@ -930,7 +930,7 @@ namespace BarrGazetas.RevitMcp
             {
                 string prefix = $"BG {fid} ";
                 var old = new FilteredElementCollector(doc).OfClass(typeof(WallSweep)).Where(e => (doc.GetElement(e.GetTypeId())?.Name ?? "").StartsWith(prefix)).Select(e => e.Id).ToList();
-                if (old.Count > 0) doc.Delete(old);
+                if (old.Count > 0) EditGuard.Delete(doc, old);
                 var baseType = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Cornices).WhereElementIsElementType().Cast<ElementType>().FirstOrDefault()
                     ?? throw new InvalidOperationException("The model has no wall sweep type to start from.");
                 // 1.21.1: curved walls joined to the facade's walls (a rounded corner, a bow): a band that runs to the joint

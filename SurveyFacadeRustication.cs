@@ -86,7 +86,7 @@ namespace BarrGazetas.RevitMcp
                         if (!prof.IsActive) prof.Activate();
                         string tname = $"BG {c.fid} rustication";
                         var old = new FilteredElementCollector(doc).OfClass(typeof(WallSweep)).Where(e => doc.GetElement(e.GetTypeId())?.Name == tname).Select(e => e.Id).ToList();
-                        if (old.Count > 0) doc.Delete(old);
+                        if (old.Count > 0) EditGuard.Delete(doc, old);
                         var rtype = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Reveals).WhereElementIsElementType().Cast<ElementType>().FirstOrDefault(x => x.Name == tname)
                                     ?? (new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Reveals).WhereElementIsElementType().Cast<ElementType>().FirstOrDefault()
                                         ?? throw new InvalidOperationException("The model has no Reveal type to start from (load one from the Revit library once).")).Duplicate(tname);

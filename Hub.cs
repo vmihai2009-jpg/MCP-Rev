@@ -66,16 +66,38 @@ namespace BarrGazetas.RevitMcp
                     // ...unless the call names a phase itself (a proposed-scheme model: "phase": "New Construction"), which then wins
                     bool ownPhase = args != null && args.ToJsonString().Contains("\"phase\"");
                     if (t.Write) try { CallLog.ActiveDoc = (app as Autodesk.Revit.UI.UIApplication)?.ActiveUIDocument?.Document?.Title; } catch { }
-                    // 1.66.0: undo_if_new_warnings on any write tool: the whole call is one undo step, undone if it leaves more new Revit warnings than that
-                    var guard = t.Write ? WarningGuard.Start(app, t.Name, args) : null;
+                    // 1.69.0, corrections that count (CorrectionTools.cs): C) decisions recorded for this facade fill the arguments the call
+                    // left out; B) a facade write is scored before and after and undone if worse (and undo_if_new_warnings, 1.66.0);
+                    // A) pieces edited since they were built survive a builder's re-run
+                    JsonArray decisions = null;
+                    if (t.Write) try { args = FacadeDecisions.Apply(app.ActiveUIDocument?.Document, t, args ?? new JsonObject(), out decisions); } catch { }
+                    var guard = t.Write ? CallGuard.Start(app, t, args, CallGuard.Scorer(app, revitTools, Compact)) : null;
+                    PhaseKeeper.Scope scope = null;
+                    List<EditGuard.Kept> kept = null;
+                    if (t.Write) EditGuard.Begin(args);
                     try
                     {
-                        using (Popups.Scope(app)) using (Reference.Use(docName)) using (t.Write && !ownPhase ? PhaseKeeper.Track(app) : null) result = t.Run(app, args);
+                        using (Popups.Scope(app)) using (Reference.Use(docName)) using (scope = t.Write ? PhaseKeeper.Track(app, !ownPhase) : null) result = t.Run(app, args);
+                        guard?.Finish(scope?.Changes ?? 0);
                     }
                     catch { guard?.Abandon(); throw; }
-                    guard?.Finish();
+                    finally { if (t.Write) kept = EditGuard.End(); }
                     if (result is ToolContent content) return content.Encode(); // text with pictures (view_image, survey_section)
-                    return result as string ?? JsonSerializer.Serialize(result, Compact);
+                    bool extra = guard?.Report != null || decisions != null || kept?.Count > 0 || scope?.TwinsRemoved > 0;
+                    if (!extra) return result as string ?? JsonSerializer.Serialize(result, Compact);
+                    JsonNode node;
+                    try { node = result is string str ? JsonNode.Parse(str) : JsonSerializer.SerializeToNode(result, Compact); } catch { node = null; }
+                    if (!(node is JsonObject obj)) return result as string ?? JsonSerializer.Serialize(result, Compact);
+                    if (guard?.Report != null) obj["facade_check"] = guard.Report;
+                    if (decisions != null) obj["decisions_applied"] = decisions;
+                    if (kept?.Count > 0)
+                        obj["edited_kept"] = new JsonObject
+                        {
+                            ["note"] = "Changed since they were built (by hand or another tool), so this run kept them; pass replace_edited: true to rebuild them too.",
+                            ["ids"] = new JsonArray(kept.Select(k => (JsonNode)k.Id).ToArray()),
+                        };
+                    if (scope?.TwinsRemoved > 0) obj["rebuilt_left_out"] = scope.TwinsRemoved;
+                    return obj.ToJsonString();
                 }),
             }).ToList();
 

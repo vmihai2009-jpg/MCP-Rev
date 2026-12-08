@@ -1,6 +1,6 @@
 // 1.66.0: safety and token savers from the peer Revit MCP servers (bimwright's rollback-on-warning and checkpoints,
 // Sutra's code mode and gated C# scripts), written for this add-in:
-//   WarningGuard   undo_if_new_warnings on any write tool: the call is one undo step, undone if Revit warns more than that
+//   (undo_if_new_warnings lives in CorrectionTools.cs: CallGuard)
 //   ToolGroups     tool_groups: the lean tool list's catalogue (tools/list shows only the core; the rest run through tool_run)
 //   checkpoint     a dated copy of the saved model before a big run, to go back to
 //   send_code      a one-off C# script, compiled here and run only after the user says Yes in Revit
@@ -18,49 +18,6 @@ using Autodesk.Revit.UI;
 
 namespace BarrGazetas.RevitMcp
 {
-    /// <summary>Wraps one write tool call in a TransactionGroup when it asks for undo_if_new_warnings.</summary>
-    internal sealed class WarningGuard
-    {
-        public const string Arg = "undo_if_new_warnings";
-        private Document _doc;
-        private TransactionGroup _group;
-        private HashSet<string> _before;
-        private int _allowed;
-        private string _tool;
-
-        public static WarningGuard Start(UIApplication app, string tool, JsonObject args)
-        {
-            if (!(Args.Dbl(args, Arg) is double max) || BatchTool.NotInBatch.Contains(tool) || tool == "send_code") return null;
-            var doc = app?.ActiveUIDocument?.Document;
-            if (doc == null || doc.IsReadOnly || doc.IsModifiable) return null;
-            var g = new WarningGuard { _doc = doc, _allowed = (int)Math.Max(0, max), _tool = tool, _before = Keys(doc) };
-            g._group = new TransactionGroup(doc, "MCP: " + tool);
-            g._group.Start();
-            return g;
-        }
-
-        private static HashSet<string> Keys(Document doc) => new HashSet<string>(doc.GetWarnings().Select(w =>
-            w.GetDescriptionText() + " | " + string.Join(",", w.GetFailingElements().Concat(w.GetAdditionalElements()).Select(i => i.Value).OrderBy(i => i))));
-
-        public void Abandon()
-        {
-            try { if (_group.HasStarted() && !_group.HasEnded()) _group.RollBack(); } catch { }
-        }
-
-        public void Finish()
-        {
-            if (!_group.HasStarted() || _group.HasEnded()) return;
-            var added = Keys(_doc).Where(k => !_before.Contains(k)).ToList();
-            if (added.Count > _allowed)
-            {
-                _group.RollBack();
-                throw new InvalidOperationException($"Undone: {_tool} left {added.Count} new Revit warning(s), more than {Arg} = {_allowed}. Nothing was kept. The warnings (element ids after |): " +
-                                                    string.Join(" ;; ", added.Take(10)) + (added.Count > 10 ? $" ;; and {added.Count - 10} more" : ""));
-            }
-            _group.Assimilate();
-        }
-    }
-
     /// <summary>tool_groups, and which tools a lean tool list still shows.</summary>
     internal static class ToolGroups
     {

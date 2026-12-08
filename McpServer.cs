@@ -252,7 +252,9 @@ namespace BarrGazetas.RevitMcp
                                 "Tools from other Barr Gazetas add-ins appear with their own prefix (survey_...) and do the heavy modelling: prefer them to placing elements one by one. " +
                                 "Before any facade detail work, call facade_guide and follow it. " +
                                 "Before a big run, call checkpoint; any tool that changes the model also takes undo_if_new_warnings: N (undone if it leaves more than N new Revit warnings). " +
-                                "If a tool you need is not listed, tool_groups finds it and tool_run runs it.",
+                                "If a tool you need is not listed, tool_groups finds it and tool_run runs it. " +
+                                "When the user corrects how a facade was modelled, record it with facade_decision, then re-run the builder: pieces edited since they were built are kept (replace_edited: true rebuilds them), " +
+                                "and a change to a facade is scored before and after and undone if it is worse (keep_if_worse: true keeps it; verify: false skips the check).",
                         });
                     }
                     case "ping": return Result(id, new JsonObject());
