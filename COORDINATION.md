@@ -1402,3 +1402,7 @@ Found on a second survey (26-28 Mount Row, On Centre Surveys, layers WINDOWS / B
 - Changed: `ViewMarkupTools.cs` (`filled_region` takes `xyz: true`, loops as model x, y, z triples projected onto any view, so it draws on elevations and sections, with the area measured in the view's own frame; `see_through_pct` keeps the fill and sets a per-element surface transparency, the region type untouched), `ViewOutTools.cs` (a new text type of `text_table`/Hea01 is black, not the project default's colour), `BGMCP.csproj` 1.71.5, `docs/SHEET-LESSONS.md` 52.
 - Why: Mount Row SK02271, glazing lost to the new side panels L01-L04 on the south elevation, drawn as red (lost) / blue (kept) regions. Result: 93.63 -> 65.69 m2, -27.94 m2 = 29.8% (42.3% -> 29.7% of the facade). Model not saved (live project).
 - Answer to the 1.71.x ask (4): `send_code` does NOT run here: "Could not load file or assembly 'Microsoft.CodeAnalysis, Version=4.8.0.0'". The compiler needs shipping next to the core.
+
+### 2026-12-10 (org side): hub 1.71.6, text_table multi-line notes
+- text_table: a notes item may hold several lines (\n). It becomes one text note, and the next item is spaced by its line count, so items no longer overlap. Write a key as a heading item plus one paragraph item, not one item per sentence (SHEET-LESSONS 53).
+- Mount Row SK02271 recheck: the Stage 3 L04 windows were 1393-1480 wide, not 1355, so the original L04 glazing was larger. Corrected total reduction: 30.9% (was 29.8%). The legend carries a ±1% error-margin warning.

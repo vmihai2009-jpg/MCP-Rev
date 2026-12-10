@@ -1222,7 +1222,7 @@ namespace BarrGazetas.RevitMcp
                     ("row_height_mm", S("number", "Row height on paper (default 7)"), false),
                     ("text_size_mm", S("number", "Text size (default 2.5)"), false),
                     ("grid", S("boolean", "Draw the table lines (default true)"), false),
-                    ("notes", Arr("string", "Lines of text under the table (\"## \" = bold)"), false),
+                    ("notes", Arr("string", "Lines of text under the table (\"## \" = bold); one item may hold several lines with \\n (1.71.6): one text note per item, so keep a heading and its paragraph as two items, not one per sentence"), false),
                     ("notes_box", S("boolean", "Frame the notes (default false)"), false),
                     ("no_title", S("boolean", "Give the view's viewports a type that shows no title (default false)"), false),
                     ("notes_width_mm", S("number", "Width of the notes frame (default the table width)"), false),
@@ -1337,8 +1337,11 @@ namespace BarrGazetas.RevitMcp
                             foreach (var line in noteLines)
                             {
                                 bool h = line.StartsWith("## ");
-                                TextNote.Create(doc, view.Id, new XYZ(1.5 * mm, ny * mm, 0), h ? line.Substring(3) : line, (h ? bold : text).Id);
-                                ny -= ts * 2;
+                                // 1.71.6: a note may hold several lines ("\n"): one text note, and room left for every line
+                                string body = (h ? line.Substring(3) : line).Replace("\r\n", "\r").Replace("\n", "\r");
+                                int nLines = body.Split('\r').Length;
+                                TextNote.Create(doc, view.Id, new XYZ(1.5 * mm, ny * mm, 0), body, (h ? bold : text).Id);
+                                ny -= ts * 2 + ts * 1.85 * (nLines - 1);
                             }
                             if (noteLines.Count > 0 && Args.Bool(a, "notes_box") == true)
                             {
