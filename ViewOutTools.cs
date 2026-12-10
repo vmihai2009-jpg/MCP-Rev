@@ -86,6 +86,8 @@ namespace BarrGazetas.RevitMcp
                 var basis = doc.GetElement(doc.GetDefaultElementTypeId(ElementTypeGroup.TextNoteType)) as TextNoteType ?? all.First();
                 t = (TextNoteType)basis.Duplicate(name);
                 t.get_Parameter(BuiltInParameter.TEXT_SIZE)?.Set(sizeMm / Mm);
+                // 1.71.3: the project's default text type can be coloured (Mount Row planning model: red); a new type of ours is black
+                t.get_Parameter(BuiltInParameter.LINE_COLOR)?.Set(0);
             }
             // opaque (white mask) so tags read over the zone colours. Only this tool's own text types are touched, never a view template.
             t.get_Parameter(BuiltInParameter.TEXT_BACKGROUND)?.Set(0);

@@ -426,7 +426,9 @@ namespace BarrGazetas.RevitMcp
                 InputSchema = Schema(
                     ("view_id", S("integer", "View to draw in (default the active view)"), false),
                     ("room_ids", Arr("integer", "Rooms to outline, one region each"), false),
-                    ("loops", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } }, ["description"] = "Or loops of points, each [x1, y1, x2, y2, ...] model mm, closed automatically; one region each" }, false),
+                    ("loops", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } }, ["description"] = "Or loops of points, each [x1, y1, x2, y2, ...] model mm, closed automatically; one region each (with xyz: [x1, y1, z1, ...], for elevations and sections)" }, false),
+                    ("see_through_pct", S("integer", "1.71.5: keep the fill but show it this % see-through (per-element view override, the region type is not changed), e.g. 50 so the drawing reads under a coloured mark-up"), false),
+                    ("xyz", S("boolean", "1.71.3: loops are model x, y, z triples, projected onto the view along its direction: use it to draw on an elevation or section (e.g. window openings from element_geometry); default false (x, y pairs on a plan)"), false),
                     ("offset_mm", S("number", "Push room outlines inward by this much (negative = outward), so a dashed line does not sit on the wall line (default 0)"), false),
                     ("region_type", S("string", "Filled region type (default \"BG Outline Only\")"), false),
                     ("transparent", S("boolean", "Make region_type show no fill, even if it exists (default true)"), false),
@@ -465,6 +467,8 @@ namespace BarrGazetas.RevitMcp
                     double minHole = Args.Dbl(a, "min_hole_m2") ?? 1.5;
                     double jogDepth = (Args.Dbl(a, "jog_depth_mm") ?? 600) / Mm, jogWidth = (Args.Dbl(a, "jog_width_mm") ?? 1200) / Mm;
                     bool showPoints = Args.Bool(a, "show_points") ?? false;
+                    bool xyz = Args.Bool(a, "xyz") ?? false;
+                    int? seeThrough = Args.Long(a, "see_through_pct") is long stp ? (int?)Math.Max(0, Math.Min(100, (int)stp)) : null;
 
                     // curves must lie in a plane parallel to the view: flatten onto the view's own plane
                     var n = view.ViewDirection; var o = view.Origin;
@@ -540,14 +544,14 @@ namespace BarrGazetas.RevitMcp
                                 if (FilledRegion.IsValidLineStyleIdForFilledRegion(doc, gs.Id)) fr.SetLineStyleId(gs.Id);
                                 if (label != null) fr.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(label);
                                 // a region with no fill pattern still hides a room colour scheme drawn in the background: a 100% transparency override lets it show
-                                if (transparent) try { view.SetElementOverrides(fr.Id, new OverrideGraphicSettings().SetSurfaceTransparency(100)); } catch (Exception ex) { notesOut.Add($"transparency override: {ex.Message}"); }
+                                if (transparent || seeThrough != null) try { view.SetElementOverrides(fr.Id, new OverrideGraphicSettings().SetSurfaceTransparency(seeThrough ?? 100)); } catch (Exception ex) { notesOut.Add($"transparency override: {ex.Message}"); }
                                 doc.Regenerate();
                                 if (fr.get_Parameter(BuiltInParameter.HOST_AREA_COMPUTED)?.AsDouble() is double ft2 && ft2 > 0) areaM2 = ft2 * 0.09290304; // the region's own area (after any offset)
                                 var row = new JsonObject { ["id"] = fr.Id.Value, ["what"] = what, ["loops"] = loops.Count, ["area_m2"] = Math.Round(areaM2, 2) };
                                 if (showPoints)
                                 {
                                     var pa = new JsonArray();
-                                    foreach (var c in loops[0]) { var q = c.GetEndPoint(0); pa.Add(new JsonArray(Math.Round(q.X * Mm), Math.Round(q.Y * Mm))); }
+                                    foreach (var c in loops[0]) { var q = c.GetEndPoint(0); pa.Add(view is ViewPlan ? new JsonArray(Math.Round(q.X * Mm), Math.Round(q.Y * Mm)) : new JsonArray(Math.Round(q.X * Mm), Math.Round(q.Y * Mm), Math.Round(q.Z * Mm))); }
                                     row["outer_points_mm"] = pa;
                                 }
                                 made.Add(row);
@@ -606,13 +610,17 @@ namespace BarrGazetas.RevitMcp
                             foreach (var pts in loopArgs)
                             {
                                 k++;
-                                if (pts.Count < 6 || pts.Count % 2 != 0) { skipped.Add($"loop {k}: needs at least 3 points as x, y pairs"); continue; }
+                                int dim = xyz ? 3 : 2;
+                                if (pts.Count < 3 * dim || pts.Count % dim != 0) { skipped.Add($"loop {k}: needs at least 3 points as {(xyz ? "x, y, z triples" : "x, y pairs")}"); continue; }
                                 try
                                 {
-                                    var p = Enumerable.Range(0, pts.Count / 2).Select(i => Flat(new XYZ(pts[2 * i] / Mm, pts[2 * i + 1] / Mm, o.Z))).ToList();
+                                    // plans: x, y at the view's height; elevations/sections (xyz): model points pushed onto the view plane along its direction
+                                    var p = Enumerable.Range(0, pts.Count / dim).Select(i => Flat(new XYZ(pts[dim * i] / Mm, pts[dim * i + 1] / Mm, xyz ? pts[dim * i + 2] / Mm : o.Z))).ToList();
                                     var cl = new CurveLoop();
                                     for (int i = 0; i < p.Count; i++) cl.Append(Line.CreateBound(p[i], p[(i + 1) % p.Count]));
-                                    double area = 0; for (int i = 0; i < p.Count; i++) { var q = p[(i + 1) % p.Count]; area += p[i].X * q.Y - q.X * p[i].Y; }
+                                    // area in the view's own 2D frame (right, up), so it is right on elevations too
+                                    var rd = view.RightDirection; var ud = view.UpDirection;
+                                    double area = 0; for (int i = 0; i < p.Count; i++) { var q = p[(i + 1) % p.Count]; area += p[i].DotProduct(rd) * q.DotProduct(ud) - q.DotProduct(rd) * p[i].DotProduct(ud); }
                                     Make(new List<CurveLoop> { cl }, $"loop {k}", Math.Abs(area) / 2 * 0.09290304);
                                 }
                                 catch (Exception ex) { skipped.Add($"loop {k}: {ex.Message}"); }

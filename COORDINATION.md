@@ -1396,3 +1396,9 @@ Found on a second survey (26-28 Mount Row, On Centre Surveys, layers WINDOWS / B
 - Why: the 6F terrace M&E (1568-6 PLINTH, BMU TRACKS, AIRCON, PLANT, SERVICES) was 78 outlines, so 78 families. Now 6 families. Generic, not tied to this building.
 - Result: 6 families, 78 extrusions; extents match the DWG to the mm; heights from LEVELS_ROOF spots where there is one, else UNVERIFIED in Comments. Model not saved (live project).
 - Open: `set_parameters` / `type_duplicate` pick the first parameter named "Height" on a railing type (read-only), so the top-rail height cannot be set; needs a by-BuiltInParameter lookup. No tool creates worksets.
+
+### 2026-12-10 (org side): hub 1.71.3-1.71.5, filled regions on elevations, Mount Row glazing reduction sketch
+
+- Changed: `ViewMarkupTools.cs` (`filled_region` takes `xyz: true`, loops as model x, y, z triples projected onto any view, so it draws on elevations and sections, with the area measured in the view's own frame; `see_through_pct` keeps the fill and sets a per-element surface transparency, the region type untouched), `ViewOutTools.cs` (a new text type of `text_table`/Hea01 is black, not the project default's colour), `BGMCP.csproj` 1.71.5, `docs/SHEET-LESSONS.md` 52.
+- Why: Mount Row SK02271, glazing lost to the new side panels L01-L04 on the south elevation, drawn as red (lost) / blue (kept) regions. Result: 93.63 -> 65.69 m2, -27.94 m2 = 29.8% (42.3% -> 29.7% of the facade). Model not saved (live project).
+- Answer to the 1.71.x ask (4): `send_code` does NOT run here: "Could not load file or assembly 'Microsoft.CodeAnalysis, Version=4.8.0.0'". The compiler needs shipping next to the core.
